@@ -132,6 +132,88 @@ class SQLiteCashflowTests(unittest.TestCase):
         self.db.execute("UPDATE accounts SET balance_as_of='2023-12-01'")
         return self.offline_backup()
 
+    def manual_copy(self):
+        self.recurring("Synthetic debit", -12345, 1, kind="transfer")
+        self.db.execute("UPDATE recurring_transactions SET detection_status='manual' "
+                        "WHERE label='Synthetic debit'")
+        return self.stale_copy()
+
+    def review_schedule(self, backup, answer):
+        day = date(2026, 12, 26)
+        with patch.object(replay.sys.stdin, "isatty", return_value=True), \
+                patch("builtins.input", return_value=answer), redirect_stderr(io.StringIO()), \
+                patch.object(replay, "_read_observation", return_value=(day, 345678)) as prompt:
+            result = replay.replay(backup, day, observe_balance=True, review_manual=True)
+            if result.get("mode") != "synthetic_with_local_observation":
+                prompt.assert_not_called()
+        return result
+
+    def test_manual_schedule_remains_unverified_by_default(self):
+        backup = self.manual_copy()
+        with patch.object(replay, "_read_observation") as prompt:
+            report = replay.replay(backup, date(2026, 12, 26), observe_balance=True)
+        prompt.assert_not_called()
+        self.assertEqual(report["status"], "unverified_recurrence")
+        self.assertEqual(report["reasons"]["manual_review"], 1)
+        self.assertEqual(report["reasons"]["detection_pending"], 0)
+
+    def test_manual_schedule_december_paid_january_due_and_no_persistence(self):
+        backup = self.manual_copy()
+        before = backup.read_bytes()
+        with patch.object(replay, "_compare", wraps=replay._compare) as compare:
+            result = self.review_schedule(backup, "2027-01-01")
+        self.assertEqual(result["status"], "compared")
+        self.assertEqual(result["manual_schedule"], "reviewed_for_simulation")
+        self.assertEqual(result["backup_status"], "stale_balance")
+        snapshot = compare.call_args.args[1]
+        self.assertEqual([(e.on, e.kind) for e in snapshot.occurrences],
+                         [(date(2055, 1, 1), "transfer")])
+        self.assertNotRegex(json.dumps(result), "Synthetic debit|12345|345678|2027|2055")
+        self.assertEqual(before, backup.read_bytes())
+        self.assertEqual(replay.replay(backup, date(2026, 12, 26),
+                                       check_recurrences=True)["blocked"], 1)
+
+    def test_manual_schedule_preserves_overdue_payment_and_next_month(self):
+        with patch.object(replay, "_compare", wraps=replay._compare) as compare:
+            result = self.review_schedule(self.manual_copy(), "2026-12-01")
+        self.assertEqual(result["status"], "compared")
+        self.assertEqual([e.on for e in compare.call_args.args[1].occurrences],
+                         [date(2054, 12, 1), date(2055, 1, 1)])
+
+    def test_manual_schedule_explicit_end_only_affects_one_series(self):
+        self.recurring("Independent", -7600, 29)
+        with patch.object(replay, "_compare", wraps=replay._compare) as compare:
+            result = self.review_schedule(self.manual_copy(), "FIN")
+        self.assertEqual(result["status"], "compared")
+        self.assertEqual([e.kind for e in compare.call_args.args[1].occurrences], ["commitment"])
+
+    def test_manual_schedule_cancel_and_wrong_dates_block_before_balance(self):
+        backup = self.manual_copy()
+        self.assertEqual(self.review_schedule(backup, "")["status"], "manual_review_cancelled")
+        for value in ("2026-11-30", "2027-02-01", "2026-12-32", "yes"):
+            self.assertEqual(self.review_schedule(backup, value)["status"], "invalid_manual_date")
+
+    def test_manual_schedule_never_overrides_another_pending_row(self):
+        self.recurring("Second", -2500, 2)
+        self.db.execute("UPDATE recurring_transactions SET detection_status='proposed'")
+        result = self.review_schedule(self.manual_copy(), "FIN")
+        self.assertEqual(result["status"], "unverified_recurrence")
+        self.assertEqual(result["blocked"], 2)
+
+    def test_manual_schedule_refuses_conflicting_sources_and_invalid_validation(self):
+        self.manual_copy()
+        for source, status in [("history", "confirmed"), ("manual", "pending")]:
+            self.db.execute("UPDATE recurring_transactions SET source_type=?,validation_status=?",
+                            (source, status))
+            result = self.review_schedule(self.offline_backup(), "FIN")
+            self.assertEqual(result["status"], "manual_review_unavailable")
+
+    def test_manual_schedule_does_not_override_payment_check(self):
+        self.db.execute("INSERT INTO transactions(account_id,booking_date,label,amount_cents) "
+                        "VALUES(1,'2026-12-01','Synthetic debit',-12345)")
+        result = self.review_schedule(self.manual_copy(), "2026-12-01")
+        self.assertEqual(result["status"], "possible_payment")
+
     def test_recurrence_diagnosis_counts_each_blocked_row_once(self):
         self.recurring("Pending")
         self.recurring("Confirmed detection")

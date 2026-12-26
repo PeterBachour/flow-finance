@@ -237,6 +237,7 @@ dans `blocked`. Les motifs peuvent se cumuler sur une même ligne.
 | Champ | Contrôle local |
 | --- | --- |
 | `detection_pending` | Détection en attente de validation. |
+| `manual_review` | Série marquée `manual` dont le calendrier doit être confirmé localement. |
 | `validation_required` | Statut métier hors des valeurs admises par le moteur. |
 | `missing_last_seen` | Dernière observation absente sur une série automatique acceptée. |
 | `invalid_last_seen` | Date de dernière observation illisible. |
@@ -248,6 +249,29 @@ les relevés et la périodicité avant toute décision. Aucune charge n'est
 validée, désactivée ou supprimée par le diagnostic. `unverified_recurrence`
 renvoie le code 1. `recurrences_clear` renvoie le code 0 et ne certifie
 ni la fraîcheur du solde ni l'exhaustivité du calendrier.
+
+### Cas d'un seul débit mensuel manuel
+
+Le statut `manual` ne prouve ni le paiement ni la poursuite d'une série.
+Si le seul blocage correspond à un débit mensuel manuel déjà identifié,
+ajouter `--review-manual` à la commande de simulation. Avec un solde périmé,
+combiner cette option avec `--observe-balance`. Quitter en cas de doute
+sur le compte, le montant de la série, sa fréquence ou le premier débit dû.
+
+- Saisir la date de la **première échéance encore due** au format AAAA-MM-JJ.
+  Elle peut être passée dans le mois de référence. Une échéance impayée de
+  ce mois reste réservée. Si le mois est déjà payé et intégré au solde,
+  saisir la prochaine échéance du mois suivant. Les suivantes conservent
+  le jour habituel de la série.
+- Saisir `FIN` uniquement si la série a cessé et qu'aucune dette ne subsiste.
+  Une saisie vide interrompt la simulation.
+
+La simulation rejette une origine automatique contradictoire, une validation
+métier insuffisante ou plusieurs lignes bloquées. Les contrôles de doublon
+et de paiement potentiel restent actifs. Les deux moteurs reçoivent le même
+calendrier fictif. Le champ `manual_schedule=reviewed_for_simulation` signale
+ce choix sans en révéler le détail. Il n'est jamais enregistré dans Flow.
+La saisie ne démontre donc pas comment la V6 en production traite la ligne.
 
 ### Observation locale si le solde de la sauvegarde est périmé
 

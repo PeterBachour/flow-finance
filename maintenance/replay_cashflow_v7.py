@@ -95,7 +95,58 @@ def _observed_accounts(rows, keys, observation):
         yield tuple(record[k] for k in keys)
 
 
-def _populate(source, target, *, observation=None):
+def _review_manual(source, account, as_of):
+    """Resolve one previously identified monthly debit, for this run only."""
+    cursor = source.cursor()
+    cursor.row_factory = sqlite3.Row
+    rows = cursor.execute("""
+        SELECT id,frequency,source_type,validation_status FROM recurring_transactions
+        WHERE account_id=? AND is_active=1 AND amount_cents<0
+          AND lower(detection_status)='manual'
+    """, (account,)).fetchall()
+    if len(rows) != 1 or rows[0]["frequency"] != "monthly":
+        raise ReviewRequired("manual_review_unavailable")
+    row = rows[0]
+    if (row["validation_status"] not in VALID_RECURRING_STATUSES
+            or (row["source_type"] or "").lower() in {"history", "auto", "detected"}):
+        raise ReviewRequired("manual_review_unavailable")
+    if not sys.stdin.isatty():
+        raise ReviewRequired("terminal_required")
+    print("Débit mensuel manuel identifié. Simulation uniquement.\n"
+          "Première échéance encore due (AAAA-MM-JJ, ce mois ou le suivant),\n"
+          "FIN si la série est terminée sans impayé, Entrée en cas de doute ", end="",
+          file=sys.stderr, flush=True)
+    try:
+        answer = input().strip()
+    except (EOFError, KeyboardInterrupt):
+        raise ReviewRequired("manual_review_cancelled") from None
+    if not answer:
+        raise ReviewRequired("manual_review_cancelled")
+    if answer.upper() == "FIN":
+        return row["id"], None
+    try:
+        due = date.fromisoformat(answer)
+    except ValueError:
+        raise ReviewRequired("invalid_manual_date") from None
+    offset = 12 * (due.year - as_of.year) + due.month - as_of.month
+    if answer != due.isoformat() or offset not in (0, 1):
+        raise ReviewRequired("invalid_manual_date")
+    return row["id"], due
+
+
+def _reviewed_rows(rows, keys, decision):
+    row_id, due = decision
+    for row in rows:
+        record = dict(zip(keys, row))
+        if record["id"] == row_id:
+            if due is None:
+                record.update(is_active=0, detection_status="rejected")
+            else:
+                record.update(detection_status="accepted", next_occurrence=due.isoformat())
+        yield tuple(record[k] for k in keys)
+
+
+def _populate(source, target, *, observation=None, decision=None):
     aliases = {}
 
     def alias(namespace, value):
@@ -156,6 +207,8 @@ def _populate(source, target, *, observation=None):
         rows = source.execute(f"SELECT {columns} FROM {table}{order}")
         if table == "accounts" and observation is not None:
             rows = _observed_accounts(rows, keys, observation)
+        if table == "recurring_transactions" and decision is not None:
+            rows = _reviewed_rows(rows, keys, decision)
         values = (tuple(mask(table, k, v) for k, v in zip(keys, row)) for row in rows)
         target.executemany(f"INSERT INTO {table} VALUES ({','.join('?' for _ in keys)})", values)
     target.execute("CREATE TABLE settings (key, value)")
@@ -195,7 +248,7 @@ def _simulate(db, today):
 def _check_recurrences(source, account, as_of):
     """Count all blockers on the eligible account without selecting amounts or labels."""
     reasons = {"detection_pending": 0, "missing_last_seen": 0, "invalid_last_seen": 0,
-               "stale_last_seen": 0, "validation_required": 0}
+               "stale_last_seen": 0, "validation_required": 0, "manual_review": 0}
     blocked = long_cycle = 0
     cursor = source.cursor()
     cursor.row_factory = sqlite3.Row
@@ -212,7 +265,8 @@ def _check_recurrences(source, account, as_of):
             continue
         blocked += 1
         if status == "probable":
-            reasons["detection_pending"] += 1
+            manual = (row["detection_status"] or "").lower() == "manual"
+            reasons["manual_review" if manual else "detection_pending"] += 1
         elif status == "stale":
             if not row["last_seen_date"]:
                 reasons["missing_last_seen"] += 1
@@ -232,7 +286,8 @@ def _check_recurrences(source, account, as_of):
             "stale_quarterly_or_yearly": long_cycle}
 
 
-def replay(path: Path, as_of: date, *, observe_balance=False, check_recurrences=False) -> dict:
+def replay(path: Path, as_of: date, *, observe_balance=False, check_recurrences=False,
+           review_manual=False) -> dict:
     summary = {"mode": "synthetic_only"}
     if check_recurrences:
         summary["mode"] = "recurrence_check"
@@ -254,7 +309,8 @@ def replay(path: Path, as_of: date, *, observe_balance=False, check_recurrences=
                 if source.execute("PRAGMA quick_check").fetchone() != ("ok",):
                     raise ReviewRequired("integrity_error")
                 observation = None
-                if observe_balance or check_recurrences:
+                decision = None
+                if observe_balance or check_recurrences or review_manual:
                     rows = source.execute("SELECT id,balance_as_of,currency FROM accounts "
                                           "WHERE is_active=1 AND include_in_safe_to_spend=1").fetchall()
                     if len(rows) != 1:
@@ -268,11 +324,19 @@ def replay(path: Path, as_of: date, *, observe_balance=False, check_recurrences=
                     if observe_balance and not stale:
                         raise ReviewRequired("stale_backup_required")
                     diagnosis = _check_recurrences(source, account, as_of)
-                    if check_recurrences or diagnosis["blocked"]:
+                    if check_recurrences:
                         return {**summary, "mode": "recurrence_check", **diagnosis}
-                    observation = _read_observation(as_of)
-                    summary["mode"] = "synthetic_with_local_observation"
-                _populate(source, target, observation=observation)
+                    if review_manual and diagnosis["blocked"] == diagnosis["reasons"]["manual_review"] == 1:
+                        decision = _review_manual(source, account, as_of)
+                        summary["manual_schedule"] = "reviewed_for_simulation"
+                    elif diagnosis["blocked"]:
+                        return {**summary, "mode": "recurrence_check", **diagnosis}
+                    elif review_manual:
+                        raise ReviewRequired("manual_review_unavailable")
+                    if observe_balance:
+                        observation = _read_observation(as_of)
+                        summary["mode"] = "synthetic_with_local_observation"
+                _populate(source, target, observation=observation, decision=decision)
                 del observation
             summary.update(_simulate(target, _shift(as_of)))
     except ReviewRequired as exc:
@@ -294,9 +358,13 @@ def main(argv=None):
                        "Only the synthetic scenario changes.")
     modes.add_argument("--check-recurrences", action="store_true",
                        help="Count recurring debit blockers without prompting or projecting.")
+    parser.add_argument("--review-manual", action="store_true",
+                        help="Review one identified manual monthly debit for this simulation only.")
     args = parser.parse_args(argv)
+    if args.review_manual and args.check_recurrences:
+        parser.error("--review-manual and --check-recurrences cannot be combined")
     report = replay(args.backup, args.as_of, observe_balance=args.observe_balance,
-                    check_recurrences=args.check_recurrences)
+                    check_recurrences=args.check_recurrences, review_manual=args.review_manual)
     print(json.dumps(report, sort_keys=True))
     return 0 if report["status"] in {"compared", "recurrences_clear"} else 1
 
