@@ -4,7 +4,7 @@ import io
 import sqlite3
 import tempfile
 import unittest
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from datetime import date
 from pathlib import Path
 from unittest.mock import patch
@@ -127,6 +127,86 @@ class SQLiteCashflowTests(unittest.TestCase):
                               (date(2026, 12, 31), "future_balance")]:
             self.assertEqual(replay.replay(backup, day),
                              {"mode": "synthetic_only", "status": expected})
+
+    def stale_copy(self):
+        self.db.execute("UPDATE accounts SET balance_as_of='2023-12-01'")
+        return self.offline_backup()
+
+    def test_local_observation_replaces_both_fields_only_in_synthetic_run(self):
+        backup = self.stale_copy()
+        original = backup.read_bytes()
+        files = set(backup.parent.iterdir())
+        simulate = replay._simulate
+        def verify(db, today):
+            balance, observed = db.execute(
+                "SELECT current_balance_cents,balance_as_of FROM accounts").fetchone()
+            self.assertLess(balance, 0)
+            self.assertNotEqual(balance, -87543)
+            self.assertEqual(observed, "2052-01-01")
+            return simulate(db, today)
+        with patch.object(replay.sys.stdin, "isatty", return_value=True), \
+                patch("builtins.input", return_value="2024-01-01"), \
+                patch.object(replay.getpass, "getpass", return_value="-875,43"), \
+                patch.object(replay, "_simulate", side_effect=verify), \
+                redirect_stdout(io.StringIO()) as out, redirect_stderr(io.StringIO()) as err:
+            code = replay.main(["--as-of", "2024-01-01", "--backup", str(backup), "--observe-balance"])
+        self.assertEqual(code, 0)
+        result = json.loads(out.getvalue())
+        self.assertEqual(result["mode"], "synthetic_with_local_observation")
+        self.assertEqual(result["backup_status"], "stale_balance")
+        self.assertEqual(result["status"], "compared")
+        self.assertNotIn("875", out.getvalue() + err.getvalue())
+        self.assertEqual(backup.read_bytes(), original)
+        self.assertEqual(set(backup.parent.iterdir()), files)
+        self.assertEqual(replay.replay(backup, date(2024, 1, 1))["status"], "stale_balance")
+
+    def test_local_observation_never_reads_from_pipe(self):
+        with patch.object(replay.sys.stdin, "isatty", return_value=False), \
+                patch.object(replay.getpass, "getpass") as prompt:
+            result = replay.replay(self.stale_copy(), date(2024, 1, 1), observe_balance=True)
+        prompt.assert_not_called()
+        self.assertEqual(result["status"], "terminal_required")
+
+    def test_local_observation_requires_same_day_before_amount(self):
+        with patch.object(replay.sys.stdin, "isatty", return_value=True), \
+                patch("builtins.input", return_value="2023-12-31"), \
+                patch.object(replay.getpass, "getpass") as prompt, redirect_stderr(io.StringIO()):
+            result = replay.replay(self.stale_copy(), date(2024, 1, 1), observe_balance=True)
+        prompt.assert_not_called()
+        self.assertEqual(result["status"], "observation_date_mismatch")
+
+    def test_local_observation_exact_cents_and_rejection_of_ambiguous_values(self):
+        day = date(2024, 1, 1)
+        with patch.object(replay.sys.stdin, "isatty", return_value=True), \
+                patch("builtins.input", return_value=day.isoformat()), \
+                patch.object(replay.getpass, "getpass") as prompt, redirect_stderr(io.StringIO()):
+            for value, expected in [("0", 0), ("-0.01", -1), ("42,7", 4270), ("12.34", 1234)]:
+                prompt.return_value = value
+                self.assertEqual(replay._read_observation(day), (day, expected))
+            for value in ("", "12,345", "1.200,00", "1e2", "NaN", "1 000"):
+                prompt.return_value = value
+                with self.assertRaisesRegex(replay.ReviewRequired, "invalid_observation"):
+                    replay._read_observation(day)
+            prompt.side_effect = replay.getpass.GetPassWarning()
+            with self.assertRaisesRegex(replay.ReviewRequired, "observation_cancelled"):
+                replay._read_observation(day)
+
+    def test_local_observation_preserves_duplicate_guard(self):
+        self.plan("Repeated", -4000)
+        self.plan("Repeated", -4000)
+        with patch.object(replay, "_read_observation", return_value=(date(2027, 1, 1), 0)):
+            result = replay.replay(self.stale_copy(), date(2027, 1, 1), observe_balance=True)
+        self.assertEqual(result["backup_status"], "stale_balance")
+        self.assertEqual(result["status"], "possible_duplicate_plan")
+
+    def test_local_observation_refuses_current_or_ambiguous_account_before_prompt(self):
+        with patch.object(replay, "_read_observation") as prompt:
+            current = replay.replay(self.offline_backup(), date(2027, 1, 1), observe_balance=True)
+            self.assertEqual(current["status"], "stale_backup_required")
+            self.db.execute("INSERT INTO accounts(name,include_in_safe_to_spend) VALUES('B',1)")
+            multiple = replay.replay(self.stale_copy(), date(2027, 1, 1), observe_balance=True)
+            self.assertEqual(multiple["status"], "account_scope")
+            prompt.assert_not_called()
 
     def test_replay_remaps_payment_links(self):
         payment = self.booked("Private joint", -11000)

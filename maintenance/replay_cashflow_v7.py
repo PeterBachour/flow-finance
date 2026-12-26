@@ -2,9 +2,12 @@
 from __future__ import annotations
 
 import argparse
+import getpass
 import json
 import re
 import sqlite3
+import sys
+import warnings
 from contextlib import closing
 from datetime import date, timedelta
 from pathlib import Path
@@ -54,7 +57,43 @@ def _shift(day):
     return day.replace(year=day.year + 28)
 
 
-def _populate(source, target):
+def _read_observation(as_of):
+    """Local terminal only. Never take a balance from argv, environment or a pipe."""
+    if not sys.stdin.isatty():
+        raise ReviewRequired("terminal_required")
+    try:
+        print("Compte suivi dans Flow. Date du solde comptabilisé (AAAA-MM-JJ) ",
+              end="", file=sys.stderr, flush=True)
+        observed = date.fromisoformat(input().strip())
+        if observed != as_of or observed > date.today():
+            raise ReviewRequired("observation_date_mismatch")
+        with warnings.catch_warnings():
+            # Abort before getpass can fall back to an echoed prompt.
+            warnings.simplefilter("error", getpass.GetPassWarning)
+            raw = getpass.getpass("Solde comptabilisé en euros, sans espaces (saisie masquée) ")
+        match = re.fullmatch(r"(-?)([0-9]{1,12})(?:[.,]([0-9]{1,2}))?", raw.strip())
+        if not match:
+            raise ReviewRequired("invalid_observation")
+        sign, euros, cents = match.groups()
+        value = int(euros) * 100 + int((cents or "").ljust(2, "0"))
+        return observed, -value if sign else value
+    except (EOFError, KeyboardInterrupt, getpass.GetPassWarning, OSError):
+        raise ReviewRequired("observation_cancelled") from None
+    except ValueError:
+        raise ReviewRequired("invalid_observation") from None
+
+
+def _observed_accounts(rows, keys, observation):
+    observed, amount = observation
+    for row in rows:
+        record = dict(zip(keys, row))
+        if record["is_active"] == record["include_in_safe_to_spend"] == 1:
+            record["balance_as_of"] = observed.isoformat()
+            record["current_balance_cents"] = amount
+        yield tuple(record[k] for k in keys)
+
+
+def _populate(source, target, *, observation=None):
     aliases = {}
 
     def alias(namespace, value):
@@ -113,6 +152,8 @@ def _populate(source, target):
         target.execute(f"CREATE TABLE {table} ({columns})")
         order = " ORDER BY id" if "id" in keys else ""
         rows = source.execute(f"SELECT {columns} FROM {table}{order}")
+        if table == "accounts" and observation is not None:
+            rows = _observed_accounts(rows, keys, observation)
         values = (tuple(mask(table, k, v) for k, v in zip(keys, row)) for row in rows)
         target.executemany(f"INSERT INTO {table} VALUES ({','.join('?' for _ in keys)})", values)
     target.execute("CREATE TABLE settings (key, value)")
@@ -149,7 +190,7 @@ def _simulate(db, today):
             "components": [k for k, v in report["month_end_bridge_cents"].items() if v]}
 
 
-def replay(path: Path, as_of: date) -> dict:
+def replay(path: Path, as_of: date, *, observe_balance=False) -> dict:
     summary = {"mode": "synthetic_only"}
     try:
         if not re.fullmatch(r"flow-\d{8}-\d{6}-\d{6}\.db", path.name) or path.is_symlink():
@@ -168,7 +209,22 @@ def replay(path: Path, as_of: date) -> dict:
                 source.execute("PRAGMA query_only=ON")
                 if source.execute("PRAGMA quick_check").fetchone() != ("ok",):
                     raise ReviewRequired("integrity_error")
-                _populate(source, target)
+                observation = None
+                if observe_balance:
+                    rows = source.execute("SELECT balance_as_of,currency FROM accounts "
+                                          "WHERE is_active=1 AND include_in_safe_to_spend=1").fetchall()
+                    if len(rows) != 1:
+                        raise ReviewRequired("account_scope")
+                    previous, currency = rows[0]
+                    if currency != "EUR":
+                        raise ReviewRequired("unsupported_currency")
+                    if not previous or (as_of - date.fromisoformat(previous)).days <= STALE_BALANCE_DAYS:
+                        raise ReviewRequired("stale_backup_required")
+                    summary["backup_status"] = "stale_balance"
+                    observation = _read_observation(as_of)
+                    summary["mode"] = "synthetic_with_local_observation"
+                _populate(source, target, observation=observation)
+                del observation
             summary.update(_simulate(target, _shift(as_of)))
     except ReviewRequired as exc:
         summary["status"] = exc.args[0]
@@ -183,8 +239,11 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--backup", required=True, type=Path)
     parser.add_argument("--as-of", required=True, type=date.fromisoformat)
+    parser.add_argument("--observe-balance", action="store_true",
+                        help="Enter a new same-day bank observation locally for a stale backup. "
+                        "Only the synthetic scenario changes.")
     args = parser.parse_args(argv)
-    report = replay(args.backup, args.as_of)
+    report = replay(args.backup, args.as_of, observe_balance=args.observe_balance)
     print(json.dumps(report, sort_keys=True))
     return 0 if report["status"] == "compared" else 1
 

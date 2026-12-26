@@ -223,6 +223,30 @@ sur les montants et la détection de certains commerçants peuvent changer.
 Les objectifs purement comptables sans flux et la prédiction de salaire
 par fiches de paie sont hors périmètre de cet horizon explicite.
 
+### Observation locale si le solde de la sauvegarde est périmé
+
+Le mode par défaut reste bloqué sur `stale_balance`. Pour comparer les moteurs
+avec une nouvelle observation, reprendre la commande de simulation locale
+avec `--observe-balance` dans un terminal privé. Utiliser uniquement le solde
+comptabilisé du compte suivi, vérifié auprès de la banque à la date de
+référence. L'option exige un seul compte actif en euros inclus dans le calcul.
+
+1. Saisir la date réelle du solde au format AAAA-MM-JJ. Elle doit correspondre
+   à `--as-of` et ne peut pas être future. En l'absence de solde vérifiable
+   pour ce jour, arrêter avec Ctrl+C.
+2. Saisir le montant en euros sans espaces ni symbole, avec un point ou une
+   virgule et au plus deux décimales. La saisie est masquée. Ne jamais le
+   passer en argument, dans une commande, dans un fichier ou dans le chat.
+3. Vérifier séparément `backup_status` et `status`. Le premier conserve
+   `stale_balance`. Le second concerne uniquement la simulation. Le mode
+   `synthetic_with_local_observation` indique que la date et le montant ont été
+   remplacés ensemble avant la transformation en données fictives.
+
+Cette opération ne met à jour ni la sauvegarde ni Flow. Elle ne récupère pas
+les écritures manquantes et ne prouve aucun rapprochement. Les mêmes contrôles
+de doublons et de périmètre restent actifs. Aucun solde utilisable pour une
+décision personnelle ne peut être déduit de cette simulation.
+
 ### Limites avant intégration à l'accueil
 
 Le calcul dépend de la qualité des catégories et des liens de rapprochement.
