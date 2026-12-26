@@ -182,6 +182,47 @@ La confirmation ne neutralise ni les contrôles de rapprochement, ni ceux
 des récurrences. Elle ne modifie ni la base ni le comportement de la V6.
 Une même erreur dans les deux moteurs peut laisser leur écart inchangé.
 
+### Étape 4 — Simulation locale à partir d'une sauvegarde fermée
+
+Sur le Pi, depuis le clone de test, utiliser uniquement une sauvegarde
+autorisée et indépendante produite par `maintenance/backup_flow_database.py`.
+Le fichier source reste confidentiel. Ne jamais le joindre au rapport.
+Exemple fictif avec une date de référence correspondant au jour de la copie.
+
+```sh
+python3 -m maintenance.replay_cashflow_v7 \
+  --backup "$HOME/flow-finance-backups/flow-20270101-120000-000001.db" \
+  --as-of 2027-01-01
+```
+
+Le programme refuse `flow.db`, les liens de fichier et les fichiers avec
+journal associé. Il ouvre la sauvegarde fermée en lecture seule, vérifie
+`quick_check` et construit en mémoire les seules tables utiles à cette
+simulation. Il ne charge aucun document, nom de compte ou paramètre libre.
+Les libellés et les identifiants sont remplacés, le calendrier est décalé
+de 28 ans et les montants sont fictifs. L'égalité des montants et leur
+signe sont conservés. Le fichier est fermé avant l'appel des deux moteurs.
+La base de test reste en mémoire et ne doit pas être exportée. La forme
+du calendrier et les groupes de paiements peuvent rester reconnaissables.
+
+Le mode `synthetic_only` suppose, pour l'exercice uniquement, un calendrier
+complet sur 365 jours, un solde rapproché et 15 € par jour. Il conserve
+l'âge du solde. Une date manquante, future ou trop ancienne bloque l'essai.
+Il n'existe aucune option d'affichage des données détaillées.
+
+- `compared` et `bridge=balanced` indiquent que les composantes reconstituent
+  l'écart de clôture sur le scénario fictif. Le code de sortie vaut zéro.
+- `differences` indique les indicateurs différents. `components` identifie
+  les effets sur la clôture (entrées, débits ou vie courante).
+- Tout autre statut demande une vérification et renvoie le code 1. Ne pas
+  antidater le test pour contourner `stale_balance`.
+
+Ce contrôle structurel ne valide ni les montants du compte ni l'exhaustivité
+des échéances. Les rapprochements par fragments de libellé, les tolérances
+sur les montants et la détection de certains commerçants peuvent changer.
+Les objectifs purement comptables sans flux et la prédiction de salaire
+par fiches de paie sont hors périmètre de cet horizon explicite.
+
 ### Limites avant intégration à l'accueil
 
 Le calcul dépend de la qualité des catégories et des liens de rapprochement.

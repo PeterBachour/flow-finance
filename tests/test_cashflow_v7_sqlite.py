@@ -14,6 +14,7 @@ from app.db import SCHEMA, _migrate_columns
 from app.v2_migrations import ensure_v2_schema
 from app.v36_migrations import ensure_v36_schema
 from maintenance.compare_cashflow_v7 import main
+from maintenance import replay_cashflow_v7 as replay
 
 
 class SQLiteCashflowTests(unittest.TestCase):
@@ -68,6 +69,79 @@ class SQLiteCashflowTests(unittest.TestCase):
                                                frequency,next_occurrence,kind)
             VALUES(1,?,?,?,?,?,?)
         """, (label, amount, day, frequency, anchor, kind))
+
+    def offline_backup(self):
+        self.db.commit()
+        backup = self.path.parent / "flow-20270101-120000-000001.db"
+        backup.write_bytes(self.path.read_bytes())
+        return backup
+
+    def test_replay_cli_uses_only_synthetic_data_and_leaves_no_files(self):
+        self.plan("Private salary", 245678, 15, "salary")
+        self.recurring("Private subscription")
+        self.booked("Private shop", -9887, "Sensitive")
+        self.db.execute("INSERT INTO settings(key,value) VALUES ('custom','Private secret')")
+        backup = self.offline_backup()
+        before = backup.read_bytes()
+        files = set(backup.parent.iterdir())
+        def verify(db, today):
+            self.assertEqual(today, date(2055, 1, 1))
+            self.assertEqual(db.execute("PRAGMA database_list").fetchone()[2], "")
+            self.assertEqual(db.execute("PRAGMA query_only").fetchone()[0], 1)
+            dump = " ".join(db.iterdump())
+            for value in ("Private", "Sensitive", "2027-01-01", "245678", "-9887", "340000"):
+                self.assertNotIn(value, dump)
+            return simulate(db, today)
+        simulate = replay._simulate
+        with patch.object(replay, "_simulate", side_effect=verify) as handler:
+            with redirect_stdout(io.StringIO()) as output:
+                self.assertEqual(replay.main(["--backup", str(backup), "--as-of", "2027-01-01"]), 0)
+            handler.assert_called_once()
+        result = json.loads(output.getvalue())
+        self.assertEqual(result["status"], "compared")
+        self.assertEqual(result["bridge"], "balanced")
+        self.assertEqual(result["mode"], "synthetic_only")
+        self.assertEqual(result["components"], ["living"])
+        self.assertNotRegex(output.getvalue(), r"[0-9]|Private|Sensitive")
+        self.assertEqual(before, backup.read_bytes())
+        self.assertEqual(files, set(backup.parent.iterdir()))
+
+    def test_replay_rejects_live_paths_and_sidecars_before_opening(self):
+        backup = self.offline_backup()
+        Path(str(backup) + "-wal").touch()
+        with patch.object(replay.sqlite3, "connect") as connect:
+            for path in (backup, backup.parent / "flow.db", self.path):
+                result = replay.replay(path, date(2027, 1, 1))
+                self.assertIn(result["status"], {"backup_required", "closed_backup_required"})
+            connect.assert_not_called()
+
+    def test_replay_preserves_duplicates_without_exposing_ids(self):
+        self.plan("PRIVATE   Label", -11000)
+        self.plan("private label", -11000)
+        self.assertEqual(replay.replay(self.offline_backup(), date(2027, 1, 1)),
+                         {"mode": "synthetic_only", "status": "possible_duplicate_plan"})
+
+    def test_replay_keeps_balance_age_and_does_not_backdate(self):
+        backup = self.offline_backup()
+        for day, expected in [(date(2027, 1, 9), "stale_balance"),
+                              (date(2026, 12, 31), "future_balance")]:
+            self.assertEqual(replay.replay(backup, day),
+                             {"mode": "synthetic_only", "status": expected})
+
+    def test_replay_remaps_payment_links(self):
+        payment = self.booked("Private joint", -11000)
+        plan = self.plan("Private joint", -11000, 2, "transfer")
+        self.db.execute("UPDATE planned_transactions SET status='matched' WHERE id=?", (plan,))
+        self.db.execute("INSERT INTO planned_transaction_matches(planned_transaction_id,"
+                        "transaction_id) VALUES(?,?)", (plan, payment))
+        self.assertEqual(replay.replay(self.offline_backup(), date(2027, 1, 1))["status"], "compared")
+
+    def test_replay_fails_closed_for_wrong_schema_or_invalid_file(self):
+        self.db.execute("DROP TABLE recurring_transactions")
+        backup = self.offline_backup()
+        self.assertEqual(replay.replay(backup, date(2027, 1, 1))["status"], "unsupported_schema")
+        backup.write_bytes(b"private malformed file")
+        self.assertEqual(replay.replay(backup, date(2027, 1, 1))["status"], "backup_read_error")
 
     def test_reference_and_file_unchanged(self):
         for args in [
