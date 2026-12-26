@@ -1,0 +1,260 @@
+"""Temporary synthetic files only. The reader never runs the schema builders."""
+import json
+import io
+import sqlite3
+import tempfile
+import unittest
+from contextlib import redirect_stdout
+from datetime import date
+from pathlib import Path
+from unittest.mock import patch
+
+from app.cashflow_v7_sqlite import compare_database
+from app.db import SCHEMA, _migrate_columns
+from app.v2_migrations import ensure_v2_schema
+from app.v36_migrations import ensure_v36_schema
+from maintenance.compare_cashflow_v7 import main
+
+
+class SQLiteCashflowTests(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.path = Path(folder.name) / "étude #7.sqlite"
+        self.db = sqlite3.connect(str(self.path))
+        self.addCleanup(self.db.close)
+        self.db.executescript(SCHEMA)
+        _migrate_columns(self.db)
+        ensure_v2_schema(self.db)
+        ensure_v36_schema(self.db)
+        self.db.executescript("""
+            ALTER TABLE recurring_transactions ADD COLUMN usual_day INTEGER;
+            ALTER TABLE recurring_transactions ADD COLUMN next_expected_date TEXT;
+            ALTER TABLE recurring_transactions ADD COLUMN last_seen_date TEXT;
+            ALTER TABLE recurring_transactions ADD COLUMN detection_status TEXT DEFAULT 'accepted';
+            CREATE TABLE cycle_reserves (
+                id INTEGER PRIMARY KEY, cycle_month TEXT, label TEXT, amount_cents INTEGER,
+                kind TEXT, status TEXT DEFAULT 'active', source_status TEXT DEFAULT 'confirmed'
+            );
+            UPDATE settings SET value='30000' WHERE key='safety_reserve_cents';
+            INSERT INTO accounts(id,name,current_balance_cents,balance_as_of,include_in_safe_to_spend)
+                VALUES (1,'Private demo account',340000,'2027-01-01',1);
+        """)
+
+    def report(self, **args):
+        self.db.commit()
+        options = dict(account_id=1, as_of=date(2027, 1, 1), daily_cents=1500,
+                       reconciled=True, covered_until=date(2027, 1, 31))
+        return compare_database(self.path, **{**options, **args})
+
+    def plan(self, label, amount, day=2, kind="commitment"):
+        return self.db.execute("""
+            INSERT INTO planned_transactions(account_id,due_date,label,amount_cents,kind)
+            VALUES(1,?,?,?,?)
+        """, (date(2027, 1, day).isoformat(), label, amount, kind)).lastrowid
+
+    def booked(self, label, amount, category="Alimentation"):
+        self.db.execute("UPDATE accounts SET current_balance_cents=current_balance_cents+? WHERE id=1",
+                        (amount,))
+        return self.db.execute("""
+            INSERT INTO transactions(account_id,booking_date,label,amount_cents,category)
+            VALUES(1,'2027-01-01',?,?,?)
+        """, (label, amount, category)).lastrowid
+
+    def recurring(self, label="Subscription", amount=-1000, day=4, frequency="monthly",
+                  anchor=None, kind="commitment"):
+        self.db.execute("""
+            INSERT INTO recurring_transactions(account_id,label,amount_cents,day_of_month,
+                                               frequency,next_occurrence,kind)
+            VALUES(1,?,?,?,?,?,?)
+        """, (label, amount, day, frequency, anchor, kind))
+
+    def test_reference_and_file_unchanged(self):
+        for args in [
+            ("Joint", -120000, 2, "transfer"), ("Second", -15000, 2, "transfer"),
+            ("Safety", -30000, 3, "saving"), ("House", -30000, 3, "saving"),
+            ("Flat", -24000, 10), ("Tax", -11000, 15), ("Mobile", -4000, 22),
+            ("Private employer", 320000, 28, "salary"),
+        ]:
+            self.plan(*args)
+        self.db.commit()
+        original = self.path.read_bytes()
+        result = self.report()
+        self.assertEqual(self.path.read_bytes(), original)
+        self.assertEqual(self.report(), result)
+        self.assertNotIn("Private", json.dumps(result))
+        self.assertEqual(result["v6"]["total_cents"], 271000)
+        self.assertEqual(result["v7"]["remaining_cents"], 76000)
+        self.assertEqual(result["v7"]["extra_purchase_cents"], 29500)
+        self.assertEqual(result["v7"]["month_end_cents"], 379500)
+        self.assertEqual(result["v7_minus_v6_cents"]["month_end"], -46500)
+        self.assertEqual(result["month_end_bridge_cents"],
+                         {"credits": 0, "debits": 0, "living": -46500})
+        self.assertEqual(result["v7_minus_v6_cents"]["remaining_before_living_vs_clamped_total"], -195000)
+
+    def test_connection_enforces_both_read_only_guards(self):
+        connect = sqlite3.connect
+        calls = []
+
+        def observe(filename, **kwargs):
+            calls.append(filename)
+            self.assertTrue(kwargs["uri"])
+            return connect(filename, **kwargs)
+
+        def try_write(conn, snapshot):
+            self.assertEqual(conn.execute("PRAGMA query_only").fetchone()[0], 1)
+            self.assertTrue(conn.in_transaction)
+            with self.assertRaises(sqlite3.OperationalError):
+                conn.execute("UPDATE accounts SET current_balance_cents=0")
+            return {}
+
+        with patch("app.cashflow_v7_sqlite.sqlite3.connect", observe), \
+                patch("app.cashflow_v7_sqlite._compare", try_write):
+            self.report()
+        self.assertEqual(calls, [self.path.resolve().as_uri() + "?mode=ro"])
+
+    def test_missing_file_not_created(self):
+        missing = self.path.with_name("absent.sqlite")
+        with self.assertRaises(FileNotFoundError):
+            compare_database(missing, account_id=1, as_of=date(2027, 1, 1), daily_cents=1)
+        self.assertFalse(missing.exists())
+
+    def test_no_evidence_no_amounts(self):
+        self.assertEqual(self.report(reconciled=False)["status"], "unreconciled")
+        self.assertEqual(self.report(covered_until=None)["status"], "incomplete_calendar")
+        self.db.execute("UPDATE accounts SET balance_as_of='2026-12-24'")
+        self.assertNotIn("v7", self.report())
+        self.assertEqual(self.report()["status"], "stale_balance")
+        self.db.execute("UPDATE accounts SET balance_as_of='invalid'")
+        self.assertEqual(self.report()["status"], "invalid_source_data")
+
+    def test_payment_link_replaces_reservation_once(self):
+        planned = self.plan("Joint", -120000, 2, "transfer")
+        before = self.report()["v7"]
+        paid = self.booked("Joint", -120000, "Transfert interne")
+        self.assertEqual(self.report()["status"], "possible_payment")
+        self.db.execute("INSERT INTO planned_transaction_matches(planned_transaction_id,transaction_id)"
+                        " VALUES(?,?)", (planned, paid))
+        self.db.execute("UPDATE planned_transactions SET status='matched'")
+        after = self.report()["v7"]
+        self.assertEqual(after["balance_cents"], 220000)
+        self.assertEqual(after["remaining_cents"], before["remaining_cents"])
+        self.assertEqual(after["extra_purchase_cents"], before["extra_purchase_cents"])
+        self.assertEqual(after["month_end_cents"], before["month_end_cents"])
+
+    def test_invalid_match_blocks(self):
+        self.plan("Test", -900)
+        self.db.execute("UPDATE planned_transactions SET status='matched'")
+        self.assertEqual(self.report()["status"], "invalid_payment_link")
+
+    def test_daily_allowance_and_separate_purchases(self):
+        before = self.report()["v7"]
+        self.booked("Bakery", -1000)
+        after = self.report()["v7"]
+        self.assertEqual(before["extra_purchase_cents"], after["extra_purchase_cents"])
+        self.booked("Bakery", -1000)
+        self.assertEqual(self.report()["v7"]["extra_purchase_cents"],
+                         before["extra_purchase_cents"] - 500)
+
+    def test_pending_savings_goal_never_reserved_by_itself(self):
+        self.db.execute("INSERT INTO financial_goals(name,target_cents,monthly_contribution_cents)"
+                        " VALUES('Example',300000,30000)")
+        self.assertEqual(self.report()["v7"]["remaining_cents"], 310000)
+        self.plan("Goal", -30000, kind="saving")
+        self.assertEqual(self.report()["v7"]["remaining_cents"], 280000)
+
+    def test_recurring_transfer_counted_once_per_week(self):
+        self.recurring("Transfer", -5000, 1, "weekly", "2027-01-01", "transfer")
+        report = self.report()
+        self.assertEqual(report["v7"]["outflows_by_kind_cents"], {"transfer": 25000})
+        self.assertEqual(len(set(x["source"] for x in report["sources"])), 5)
+        self.assertEqual(report["v7_minus_v6_cents"]["remaining_before_living_vs_clamped_total"], -25000)
+
+    def test_ambiguous_source_blocks(self):
+        self.recurring()
+        self.plan("Subscription", -1000, 4)
+        self.assertEqual(self.report()["status"], "overlapping_sources")
+
+    def test_unverified_historical_recurrence_blocks(self):
+        self.recurring()
+        self.db.execute("UPDATE recurring_transactions SET source_type='history',last_seen_date='2026-01-01'")
+        self.assertEqual(self.report()["status"], "unverified_recurrence")
+
+    def test_cycle_reserves_do_not_double_safety(self):
+        self.db.executescript("""
+            INSERT INTO cycle_reserves(cycle_month,label,amount_cents,kind) VALUES
+              ('2027-01','Safety',20000,'safety_reserve'),
+              ('2027-01','Furniture',11000,'planned_commitment');
+        """)
+        r = self.report()
+        self.assertEqual(r["v7"]["reserve_cents"], 20000)
+        self.assertEqual(r["v7"]["remaining_cents"], 309000)
+        self.assertEqual(r["sources"][0]["on"], "2027-01-01")
+
+    def test_other_accounts_cannot_create_misleading_comparison(self):
+        self.db.execute("INSERT INTO accounts(id,name,current_balance_cents) VALUES(2,'Other',999000)")
+        self.db.execute("INSERT INTO planned_transactions(account_id,due_date,amount_cents,label)"
+                        " VALUES(2,'2027-01-03',-4000,'Excluded')")
+        r = self.report()
+        self.assertEqual(r["comparison"], "different_account_scope")
+        self.assertNotIn("v6", r)
+        self.assertEqual(r["v7"]["remaining_cents"], 310000)
+        self.db.execute("UPDATE accounts SET include_in_safe_to_spend=1")
+        self.assertEqual(self.report()["status"], "account_scope")
+
+    def test_month_end_distinct_from_late_income(self):
+        self.db.execute("UPDATE accounts SET balance_as_of='2028-02-01'")
+        self.recurring("Monthly", -6100, 31)
+        self.db.execute("INSERT INTO planned_transactions(account_id,due_date,amount_cents,label,kind)"
+                        " VALUES(1,'2028-03-05',90000,'Delayed','replacement')")
+        r = self.report(as_of=date(2028, 2, 1), covered_until=date(2028, 3, 5))
+        self.assertEqual(r["horizon_end"], "2028-03-05")
+        self.assertEqual(r["sources"][0]["on"], "2028-02-29")
+        self.assertEqual(r["v7"]["month_end_cents"], 340000 - 29 * 1500 - 6100)
+
+    def test_in_day_overdraft(self):
+        self.db.execute("UPDATE accounts SET current_balance_cents=10000")
+        self.plan("Charge", -16000, 10)
+        self.plan("Salary", 30000, 10, "salary")
+        r = self.report(daily_cents=0)
+        self.assertEqual(r["v7"]["low_cents"], -6000)
+        self.assertEqual(r["v7"]["first_overdraft"], "2027-01-10")
+        self.assertEqual(r["v7_minus_v6_cents"]["low"], -16000)
+        self.assertEqual(r["v7_minus_v6_cents"]["month_end"], 0)
+
+    def test_bridge_distinguishes_today_and_overdue_items(self):
+        self.plan("Today", -1500, 1)
+        self.plan("Income today", 30000, 1, "salary")
+        self.db.execute("INSERT INTO planned_transactions(account_id,due_date,label,amount_cents)"
+                        " VALUES(1,'2026-12-30','Outstanding',-2500)")
+        report = self.report()
+        self.assertEqual(report["month_end_bridge_cents"],
+                         {"credits": 30000, "debits": -4000, "living": -46500})
+        self.assertEqual(report["v7_minus_v6_cents"]["month_end"], -20500)
+
+    def test_cli_no_amounts_by_default_and_no_implicit_attestation(self):
+        args = ["--db", str(self.path), "--account-id", "1", "--as-of", "2027-01-01",
+                "--daily-cents", "1500"]
+        output = io.StringIO()
+        with redirect_stdout(output):
+            self.assertEqual(main(args), 1)
+        self.assertEqual(json.loads(output.getvalue()), {"status": "unreconciled"})
+        output = io.StringIO()
+        with redirect_stdout(output):
+            self.assertEqual(main(args + ["--covered-until", "2027-01-31", "--reconciled"]), 0)
+        self.assertEqual(json.loads(output.getvalue()),
+                         {"status": "available", "comparison": "same_account_and_horizon"})
+
+    def test_unconfirmed_salary_not_inferred_from_recurring_history(self):
+        self.recurring("Unverified salary", 300000, 28, kind="salary")
+        r = self.report()
+        self.assertEqual(r["v7"]["month_end_cents"], r["v7"]["month_end_without_credits_cents"])
+
+    def test_savings_and_investments_are_not_consumption(self):
+        self.plan("Investment", -10000, 4, "investment")
+        self.plan("Savings", -15000, 4, "saving")
+        self.booked("Personal transfer", -1500, "Transfert interne")
+        r = self.report()
+        self.assertEqual(r["variable_posting_ids"], [])
+        self.assertEqual(r["v7"]["outflows_by_kind_cents"], {"investment": 10000, "saving": 15000})
+        self.assertEqual(r["v7"]["living_cents"], 46500)

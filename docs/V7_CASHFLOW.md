@@ -88,11 +88,80 @@ L'écart ne mesure pas une erreur sur un compte réel. Un cas distinct teste
 deux clôtures valent 240 €. Le minimum V6 est de 100 € après agrégation par
 jour, le minimum V7 de −60 € en appliquant les débits en premier.
 
-## Condition de raccordement
+## Comparaison SQLite en lecture seule
 
-Construire ensuite un adaptateur en lecture seule qui matérialise les
-occurrences datées des séries, échéances et réservations confirmées.
-Réconcilier leurs identifiants avec les écritures bancaires et vérifier la
-couverture par compte. Comparer les montants en parallèle sur des fixtures
-avant de basculer le moindre écran. Ne pas activer un résultat si une
-différence ne peut pas être reliée à ses sources.
+L'adaptateur `app/cashflow_v7_sqlite.py` accepte un fichier existant, un compte,
+une date, un budget quotidien en centimes et deux éléments de contrôle explicites.
+Il ouvre une connexion SQLite en mode `ro`, active `query_only` et lit les deux
+moteurs dans la même transaction. Aucun appel à l'initialisation du schéma, aucun
+accès implicite à la base de l'application. Les routes et la PWA restent en V6.
+
+### Tests sans données personnelles
+
+Depuis la racine du dépôt, cette commande exécute les deux modules V7 et
+construit ses propres bases temporaires.
+
+```sh
+python3 -m unittest discover -s tests -p 'test_cashflow_v7*.py' -v
+```
+
+### Utilisation sur un jeu de données isolé
+
+Exemple pour une copie fictive ou anonymisée autorisée. Les valeurs sont
+illustratives et la copie n'est pas livrée. Ne pas utiliser le fichier de production.
+
+```sh
+python3 -m maintenance.compare_cashflow_v7 \
+  --db ./fixture.sqlite --account-id 1 --as-of 2027-01-01 \
+  --daily-cents 1500 --covered-until 2027-01-31 --reconciled
+```
+
+- `--reconciled` atteste que les débits et crédits passés sont déjà dans le
+  solde, sans doublon. Le programme ne peut pas déduire ce fait de la seule
+  présence d'une date bancaire.
+- `--covered-until` indique le dernier jour dont toutes les échéances sont
+  connues, y compris les impôts, les paiements fractionnés, les engagements
+  antérieurs encore dus et les éventuelles fins de série. Ne pas déclarer
+  une couverture supérieure à celle vérifiée.
+- Sans ces contrôles, aucune recommandation. Par défaut, la sortie se limite
+  aux statuts. `--details` ajoute les montants, dates et identifiants techniques
+  à conserver localement. Les libellés bancaires sont exclus du rapport.
+- Un code retour 0 signifie que les deux projections sont comparables.
+  Il ne signifie ni égalité des montants ni certification financière.
+
+### Règles de lecture
+
+| Source | Traitement |
+| --- | --- |
+| Comptes et paramètres | Un seul compte actif en euros inclus dans le disponible. Une réserve de sécurité de cycle positive remplace la réserve générale. |
+| Échéances | Une ligne par identifiant. Un lien de paiement valide écarte la réservation au profit du solde observé. Un lien absent sur une échéance marquée rapprochée bloque le calcul. |
+| Récurrences | Fréquences de la V6, ancrage obligatoire hors mensualités. Matérialisation à partir du mois courant. Une récurrence débitrice non vérifiée bloque le résultat. Un crédit récurrent non confirmé ne crée aucun salaire. |
+| Réserves de cycle | Les engagements actifs confirmés sans date sont placés au début du mois concerné ou au jour de décision si le mois a commencé. Un changement de réserve future non modélisé bloque la comparaison. |
+| Vie courante | Les débits variables confirmés du jour déjà intégrés au solde consomment leur enveloppe. Les transferts et les lignes rapprochées d'une échéance n'y sont pas imputés. |
+| Objectifs | Une cible ou une allocation comptable ne crée pas de virement. Le débit doit être matérialisé sur le compte payeur. |
+
+### Lecture des écarts
+
+La V6 reçoit le même horizon explicite que la V7. Le scénario V6 comparé
+est `realistic`. Le champ `month_end_bridge_cents` sépare l'effet des entrées,
+des débits et du budget variable. La somme de ces effets doit reconstituer
+la différence de clôture au centime. La V6 applique son rythme historique
+à partir du lendemain. La V7 applique le budget saisi dès le jour courant.
+Le cas F01 donne donc −46 500 centimes sur les dépenses variables si la V6
+ne dispose d'aucun historique. Ce montant est indépendant de l'écart de
+−195 000 centimes sur les virements et l'épargne du calcul de disponibilité.
+
+Si la V6 agrège des opérations d'autres comptes, `different_account_scope`
+supprime le comparatif et conserve uniquement la lecture du compte V7.
+Si deux lignes semblent représenter la même charge sans preuve suffisante,
+`possible_payment` ou `overlapping_sources` renvoie les identifiants à revoir,
+sans montant disponible. Le rapprochement heuristique ne constitue pas une
+preuve de paiement. La lecture ne corrige jamais une écriture.
+
+### Limites avant intégration à l'accueil
+
+Le calcul dépend de la qualité des catégories et des liens de rapprochement.
+Les séries sans date de fin dans la base doivent être vérifiées sur tout
+l'horizon. La comparaison ne valide pas les imports PDF ni la synchronisation
+du solde. Aucune bascule de l'interface tant que les écarts et les cas bloqués
+n'ont pas été examinés sur une copie autorisée représentative.

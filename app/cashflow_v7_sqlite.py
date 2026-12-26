@@ -1,0 +1,319 @@
+"""Read-only V6 -> V7 comparison. No schema initialization, writes or label export."""
+from __future__ import annotations
+
+import calendar
+import sqlite3
+from collections import Counter
+from contextlib import closing
+from dataclasses import replace
+from datetime import date, timedelta
+from pathlib import Path
+
+from .cashflow_v7 import Occurrence, Snapshot, calculate_cashflow
+from .commitment_engine import _status_for
+from .financial_engine_v2 import VALID_RECURRING_STATUSES, _same_commitment
+from .forecast import PlannedEvent, STRUCTURING_INCOME_KINDS
+from .forecast_v6 import build_v6_daily_trajectory
+from .safe_to_spend import _recurring_dates, _table_exists
+from .spending_classification import classify_outflow, normalize
+
+
+class ReviewRequired(Exception):
+    """Machine-readable reason and technical row IDs only."""
+
+
+def _date(value):
+    parsed = date.fromisoformat(value)
+    if parsed.isoformat() != value:
+        raise ValueError("Non-canonical date")
+    return parsed
+
+
+def _kind(row):
+    kind = row["kind"]
+    if row["amount_cents"] > 0:
+        if kind in STRUCTURING_INCOME_KINDS:
+            return "salary"
+        if kind in {"replacement", "refund", "transfer", "exceptional"}:
+            return kind
+        if kind == "income":
+            return "exceptional"  # No recurring salary inferred from generic inflows.
+        raise ReviewRequired("unknown_credit_kind", row["id"])
+    category = row["category"] if "category" in row.keys() else None
+    if category in {"Épargne", "Investissement", "Transfert interne"}:
+        return {"Épargne": "saving", "Investissement": "investment",
+                "Transfert interne": "transfer"}[category]
+    if kind not in {"commitment", "saving", "investment", "transfer"}:
+        raise ReviewRequired("unknown_debit_kind", row["id"])
+    return kind
+
+
+def _plans(conn, account_id, today):
+    events, linked = [], set()
+    for r in conn.execute("""
+        SELECT p.id,p.due_date,p.amount_cents,p.label,p.kind,p.status,
+               m.transaction_id,t.account_id AS paid_account,t.status AS paid_status,
+               t.booking_date,t.amount_cents AS paid_amount
+        FROM planned_transactions p
+        LEFT JOIN planned_transaction_matches m ON m.planned_transaction_id=p.id
+        LEFT JOIN transactions t ON t.id=m.transaction_id
+        WHERE p.account_id=? AND p.status IN ('planned','matched') ORDER BY p.id
+    """, (account_id,)):
+        if r["transaction_id"] is not None or r["status"] == "matched":
+            if (r["paid_account"] != account_id or r["paid_status"] != "confirmed"
+                    or _date(r["booking_date"]) > today
+                    or r["paid_amount"] * r["amount_cents"] <= 0):
+                raise ReviewRequired("invalid_payment_link", r["id"])
+            linked.add(r["transaction_id"])
+            continue  # The observed balance already includes the actual amount.
+        event = Occurrence(f"planned:{r['id']}", account_id, _date(r["due_date"]),
+                           r["amount_cents"], _kind(r))
+        events.append((event, r["label"]))
+    return events, linked
+
+
+def _recurrences(conn, account_id, today):
+    events, labels = [], set()
+    for r in conn.execute("""
+        SELECT * FROM recurring_transactions WHERE account_id=? AND is_active=1 ORDER BY id
+    """, (account_id,)):
+        status, _ = _status_for(r, today)
+        if status == "rejected":
+            continue
+        if status != "confirmed" or r["validation_status"] not in VALID_RECURRING_STATUSES:
+            if r["amount_cents"] < 0:
+                raise ReviewRequired("unverified_recurrence", r["id"])
+            continue
+        if r["amount_cents"] > 0 and r["certainty"] != "confirmed":
+            continue  # An inferred salary is not evidence of future employment.
+        day = r["usual_day"] or r["day_of_month"]
+        frequency = r["frequency"]
+        if not 1 <= day <= 31 or frequency not in {"weekly", "monthly", "quarterly", "yearly"}:
+            raise ReviewRequired("invalid_recurrence", r["id"])
+        explicit = r["next_occurrence"] or r["next_expected_date"]
+        if not explicit and frequency != "monthly":
+            raise ReviewRequired("missing_anchor", r["id"])
+        first = (_date(explicit) if explicit else
+                 today.replace(day=min(day, calendar.monthrange(today.year, today.month)[1])))
+        if r["amount_cents"] < 0:
+            labels.add(normalize(r["label"]))
+        # Include the current month's outstanding obligations, even if overdue.
+        for on in _recurring_dates(first, day, frequency, today.replace(day=1),
+                                   today + timedelta(days=365)):
+            event = Occurrence(f"recurring:{r['id']}:{on}", account_id, on,
+                               r["amount_cents"], _kind(r))
+            events.append((event, r["label"]))
+    return events, labels
+
+
+def _cycle(conn, account_id, today, end):
+    setting = conn.execute("SELECT value FROM settings WHERE key='safety_reserve_cents'").fetchone()
+    if setting is None:
+        raise ReviewRequired("missing_reserve")
+    reserve = int(setting[0])
+    events = []
+    if not _table_exists(conn, "cycle_reserves"):
+        return reserve, events
+    safety = 0
+    for r in conn.execute("""
+        SELECT * FROM cycle_reserves WHERE status='active' AND source_status='confirmed'
+          AND cycle_month BETWEEN ? AND ? ORDER BY id
+    """, (today.strftime("%Y-%m"), end.strftime("%Y-%m"))):
+        if "account_id" in r.keys() and r["account_id"] not in (None, account_id):
+            raise ReviewRequired("unscoped_cycle", r["id"])
+        month = _date(r["cycle_month"] + "-01")
+        if type(r["amount_cents"]) is not int or r["amount_cents"] < 0:
+            raise ReviewRequired("invalid_cycle", r["id"])
+        if r["kind"] == "safety_reserve":
+            if month == today.replace(day=1):
+                safety += r["amount_cents"]
+            elif r["amount_cents"]:
+                raise ReviewRequired("reserve_change", r["id"])
+        elif r["kind"] == "planned_commitment":
+            if r["amount_cents"]:
+                event = Occurrence(f"cycle:{r['id']}", account_id, max(month, today),
+                                   -r["amount_cents"], "commitment")
+                events.append((event, r["label"]))
+        else:
+            raise ReviewRequired("unknown_cycle_kind", r["id"])
+    return safety or reserve, events
+
+
+def _similar(left, right):
+    a, la = left
+    b, lb = right
+    # A cycle amount has no day. Compare against the entire calendar month.
+    on = a.on
+    if a.source_id.startswith("cycle:") or b.source_id.startswith("cycle:"):
+        if (a.on.year, a.on.month) != (b.on.year, b.on.month):
+            return False
+        on = b.on
+    return _same_commitment(PlannedEvent(on, a.amount_cents, la),
+                            PlannedEvent(b.on, b.amount_cents, lb))
+
+
+def _posted(conn, account_id, today, items, linked, labels):
+    """Never infer a confirmed match from text or an amount alone."""
+    start = min([today.replace(day=1)] + [e.on for e, _ in items]) - timedelta(days=7)
+    posted = []
+    for r in conn.execute("""
+        SELECT * FROM transactions WHERE account_id=? AND booking_date BETWEEN ? AND ?
+          AND status='confirmed' ORDER BY booking_date,id
+    """, (account_id, start.isoformat(), today.isoformat())):
+        on = _date(r["booking_date"])
+        record = Occurrence(f"posted:{r['id']}", account_id, on, r["amount_cents"],
+                            "transfer", "posted")
+        for item in items:
+            if _similar(item, (record, r["label"])):
+                raise ReviewRequired("possible_payment", item[0].source_id, record.source_id)
+        if (on == today and r["amount_cents"] < 0 and r["id"] not in linked
+                and not r["exclude_from_analytics"]
+                and classify_outflow(r, labels) == "variable"):
+            posted.append(replace(record, kind="variable"))
+    return posted
+
+
+def _snapshot(conn, *, account_id, as_of, daily_cents, reconciled, covered_until):
+    accounts = conn.execute("""
+        SELECT id,current_balance_cents,balance_as_of,currency FROM accounts
+        WHERE is_active=1 AND include_in_safe_to_spend=1
+    """).fetchall()
+    # V6 safety reserves are global. Never allocate them silently across accounts.
+    if len(accounts) != 1 or accounts[0]["id"] != account_id:
+        raise ReviewRequired("account_scope")
+    account = accounts[0]
+    if account["currency"] != "EUR":
+        raise ReviewRequired("unsupported_currency")
+    s = Snapshot(
+        account_id=account_id, as_of=as_of, balance_cents=account["current_balance_cents"],
+        balance_as_of=_date(account["balance_as_of"]) if account["balance_as_of"] else None,
+        reconciled=reconciled, covered_until=covered_until, reserve_cents=0,
+        daily_cents=daily_cents, occurrences=(),
+    )
+    plans, linked = _plans(conn, account_id, as_of)
+    recurring, labels = _recurrences(conn, account_id, as_of)
+    # Let the core choose the horizon, including the next dated replacement income.
+    probe = calculate_cashflow(replace(s, occurrences=tuple(e for e, _ in plans + recurring)))
+    if not probe.projection:
+        raise ReviewRequired(probe.status)
+    end = probe.horizon_end
+    reserve, cycles = _cycle(conn, account_id, as_of, end)
+    items = [(e, label) for e, label in plans if e.on <= end and
+             (e.amount_cents < 0 or e.on >= as_of)]
+    for event, label in recurring + cycles:
+        if event.on > end or (event.amount_cents > 0 and event.on < as_of):
+            continue
+        for other in items:
+            if _similar((event, label), other):
+                raise ReviewRequired("overlapping_sources", event.source_id, other[0].source_id)
+        items.append((event, label))
+    posted = _posted(conn, account_id, as_of, items, linked, labels)
+    return replace(s, reserve_cents=reserve, occurrences=tuple(e for e, _ in items) + tuple(posted))
+
+
+def _closing_bridge(projection, legacy_days):
+    """Signed components of the month-end change, including today's envelope."""
+    events = [e for day in legacy_days for e in day["events"]]
+    new_days = projection.days[:len(legacy_days)]
+    return {
+        "credits": (sum(d.credits_cents for d in new_days)
+                    - sum(max(0, e["amount_cents"]) for e in events)),
+        "debits": (sum(max(0, -e["amount_cents"]) for e in events)
+                   - sum(d.outflows_cents for d in new_days)),
+        "living": (-sum(d["variable_delta_cents"] for d in legacy_days)
+                   - sum(d.living_cents for d in new_days)),
+    }
+
+
+def _compare(conn, snapshot):
+    result = calculate_cashflow(snapshot)
+    p = result.projection
+    if p is None:
+        raise ReviewRequired(result.status)
+    today = snapshot.as_of
+    breakdown = Counter()
+    sources = []
+    for d in p.days:
+        for event in d.events:
+            sources.append({"source": event.source_id, "on": d.on.isoformat(),
+                            "kind": event.kind, "amount_cents": event.amount_cents})
+            if event.amount_cents < 0:
+                breakdown[event.kind] -= event.amount_cents
+    report = {
+        "status": "available", "as_of": today.isoformat(), "account_id": snapshot.account_id,
+        "balance_as_of": snapshot.balance_as_of.isoformat(),
+        "covered_until": snapshot.covered_until.isoformat(),
+        "assumptions": {
+            "reconciliation": "caller_attested", "calendar": "caller_attested",
+            "credits": "conditional", "daily_cents": snapshot.daily_cents,
+            "same_day_order": "debits_before_credits",
+        },
+        "variable_posting_ids": [e.source_id for e in snapshot.occurrences if e.state == "posted"],
+        "horizon_end": result.horizon_end.isoformat(), "sources": sources,
+        "v7": {
+            "balance_cents": snapshot.balance_cents, "reserve_cents": snapshot.reserve_cents,
+            "outflows_by_kind_cents": dict(breakdown),
+            "remaining_cents": p.remaining_cents, "living_cents": p.living_cents,
+            "daily_budget_cents": p.daily_budget_cents, "extra_purchase_cents": p.extra_purchase_cents,
+            "margin_cents": p.margin_cents, "month_end_cents": p.month_end_cents,
+            "month_end_without_credits_cents": p.month_end_without_credits_cents,
+            "low_cents": p.low_cents, "low_on": p.low_on.isoformat(),
+            "first_overdraft": p.first_overdraft.isoformat() if p.first_overdraft else None,
+        },
+    }
+    # V6 selects commitments and variable spending across accounts.
+    if conn.execute("""
+        SELECT 1 FROM planned_transactions WHERE account_id<>? AND status='planned'
+        UNION ALL SELECT 1 FROM recurring_transactions WHERE account_id<>? AND is_active=1
+        UNION ALL SELECT 1 FROM transactions WHERE account_id<>? LIMIT 1
+    """, (snapshot.account_id,) * 3).fetchone():
+        report["comparison"] = "different_account_scope"
+        return report
+    old = build_v6_daily_trajectory(conn, as_of=today, stale_reference_date=today,
+                                    horizon_days=(result.horizon_end - today).days)
+    if not old["availability"]["available"]:
+        report["comparison"] = "legacy_unavailable"
+        return report
+    old_total = old["safe_to_spend"]["total_cents"]
+    realistic = old["scenarios"]["realistic"]
+    low = realistic["low_point"]["balance_cents"]
+    month_days = calendar.monthrange(today.year, today.month)[1] - today.day + 1
+    legacy_days = realistic["timeline"][:month_days]
+    month_end = legacy_days[-1]
+    bridge = _closing_bridge(p, legacy_days)
+    if sum(bridge.values()) != p.month_end_cents - month_end["balance_cents"]:
+        raise ReviewRequired("unexplained_month_end_delta")
+    report["month_end_bridge_cents"] = bridge
+    report["comparison"] = "same_account_and_horizon"
+    report["v6"] = {
+        "total_cents": old_total, "realistic_low_cents": low,
+        "month_end_cents": month_end["balance_cents"],
+        "daily_variable_cents": realistic["variable_daily_cents"],
+    }
+    report["v7_minus_v6_cents"] = {
+        "remaining_before_living_vs_clamped_total": p.remaining_cents - old_total,
+        "low": p.low_cents - low,
+        "month_end": p.month_end_cents - month_end["balance_cents"],
+    }
+    return report
+
+
+def compare_database(path: Path, *, account_id: int, as_of: date, daily_cents: int,
+                     reconciled: bool = False, covered_until: date | None = None) -> dict:
+    """Compare one consistent read of an existing SQLite file, with explicit evidence."""
+    uri = path.resolve(strict=True).as_uri() + "?mode=ro"
+    with closing(sqlite3.connect(uri, uri=True, timeout=2)) as conn:
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA query_only=ON")
+        conn.execute("BEGIN")
+        try:
+            snapshot = _snapshot(conn, account_id=account_id, as_of=as_of,
+                                 daily_cents=daily_cents, reconciled=reconciled,
+                                 covered_until=covered_until)
+            return _compare(conn, snapshot)
+        except ReviewRequired as exc:
+            return {"status": exc.args[0], "review_ids": list(exc.args[1:])}
+        except (ValueError, TypeError, IndexError, OverflowError, AttributeError):
+            return {"status": "invalid_source_data"}
+        except sqlite3.Error:
+            return {"status": "sqlite_read_error"}
