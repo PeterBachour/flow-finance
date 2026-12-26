@@ -220,7 +220,7 @@ def _populate(source, target, *, observation=None, decision=None):
     target.execute("PRAGMA query_only=ON")
 
 
-def _simulate(db, today):
+def _simulate(db, today, *, on_checked=None):
     rows = db.execute("SELECT id,balance_as_of FROM accounts "
                       "WHERE is_active=1 AND include_in_safe_to_spend=1").fetchall()
     if len(rows) != 1:
@@ -240,6 +240,8 @@ def _simulate(db, today):
     report = _compare(db, snapshot)
     if report["comparison"] != "same_account_and_horizon":
         raise ReviewRequired(report["comparison"])
+    if on_checked is not None:
+        on_checked(snapshot)  # Only the masked snapshot, after both engines agreed on scope.
     return {"status": "compared", "bridge": "balanced",
             "daily_balances": "checked",
             "drivers": {metric: sorted(k for k, v in effects.items() if v)
@@ -290,7 +292,7 @@ def _check_recurrences(source, account, as_of):
 
 
 def replay(path: Path, as_of: date, *, observe_balance=False, check_recurrences=False,
-           review_manual=False) -> dict:
+           review_manual=False, on_checked=None) -> dict:
     summary = {"mode": "synthetic_only"}
     if check_recurrences:
         summary["mode"] = "recurrence_check"
@@ -341,7 +343,8 @@ def replay(path: Path, as_of: date, *, observe_balance=False, check_recurrences=
                         summary["mode"] = "synthetic_with_local_observation"
                 _populate(source, target, observation=observation, decision=decision)
                 del observation
-            summary.update(_simulate(target, _shift(as_of)))
+            options = {"on_checked": on_checked} if on_checked is not None else {}
+            summary.update(_simulate(target, _shift(as_of), **options))
     except ReviewRequired as exc:
         summary["status"] = exc.args[0]
     except (OSError, sqlite3.Error):

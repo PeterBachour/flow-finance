@@ -1,17 +1,15 @@
 """Isolated preview of Flow. No V6 startup, database access or stored session."""
 from datetime import date
 from itertools import product
-import json
-from pathlib import Path
 from typing import Literal
 
 from fastapi import FastAPI, Response
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, ConfigDict, Field
 
-from .cashflow_v7 import Occurrence, Snapshot, calculate_cashflow
+from .cashflow_v7 import Occurrence, Snapshot
+from .v7_page import project_view, render_html
 
-UI = Path(__file__).with_name("v7_preview")
 TODAY = date(2027, 1, 1)
 END = date(2027, 1, 31)
 # Stable order also used when generating the optional offline scenario table.
@@ -57,22 +55,7 @@ def project(state: Scenario) -> dict:
                  balance_as_of=date(2026, 12, 12) if state.quality == "stale" else TODAY,
                  reconciled=True, covered_until=TODAY if state.quality == "gap" else END,
                  reserve_cents=30000, daily_cents=1500, occurrences=tuple(events))
-    result = calculate_cashflow(s)
-    p = result.projection
-    if not p:
-        return {"status": result.status}
-    return {
-        "status": result.status, "balance": balance, "reserve": s.reserve_cents,
-        "due": p.reserved_outflows_cents, "remaining": p.remaining_cents,
-        "daily": p.daily_budget_cents, "living": p.living_cents,
-        "extra": p.extra_purchase_cents, "margin": p.margin_cents,
-        "closing": p.month_end_cents, "without": p.month_end_without_credits_cents,
-        "low": p.low_cents, "lowDay": p.low_on.day,
-        "overdraft": p.first_overdraft.day if p.first_overdraft else None,
-        "below": p.first_below_reserve.day if p.first_below_reserve else None,
-        "curve": [d.closing_cents for d in p.days],
-        "before": [d.before_credit_cents for d in p.days],
-    }
+    return project_view(s)
 
 
 def offline_cases():
@@ -92,11 +75,7 @@ def offline_cases():
 def render_page(offline=False):
     data = {"events": EVENTS, "initial": project(Scenario()),
             "cases": offline_cases() if offline else None}
-    encoded = json.dumps(data, ensure_ascii=False, separators=(",", ":")).replace("<", r"\u003c")
-    return ((UI / "index.html").read_text(encoding="utf-8")
-            .replace("/*FLOW_STYLE*/", (UI / "style.css").read_text(encoding="utf-8"))
-            .replace("/*FLOW_SCRIPT*/", (UI / "ui.js").read_text(encoding="utf-8"))
-            .replace("/*FLOW_DATA*/", encoded))
+    return render_html(data)
 
 
 app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)

@@ -1,6 +1,6 @@
 'use strict';
 const $ = selector => document.querySelector(selector);
-const {events,initial,cases} = JSON.parse($('#data').textContent);
+const {events,initial,cases,snapshot} = JSON.parse($('#data').textContent);
 const main = $('#main'), sheet = $('#sheet');
 const icons = {
   home:'M3 10 12 3l9 7v10a1 1 0 0 1-1 1h-5V14H9v7H4a1 1 0 0 1-1-1Z',
@@ -30,7 +30,10 @@ const fresh = () => ({opening:340000, paid:[], living:0, extra:0, quality:'ready
 let state=fresh(), view=initial, tab='upcoming', page, timer, busy=false, trigger;
 const money = v => ((v===0?0:v)/100).toLocaleString('fr-FR',{style:'currency',currency:'EUR',
   minimumFractionDigits:v%100?2:0,maximumFractionDigits:2}).replace('-', '−');
-const jan = n => (n===1?'1er':n)+' janv.';
+const dayLabel = n => snapshot?(n===1?'J0':'J+'+(n-1)):(n===1?'1er':n)+' janv.';
+const monthEnd = snapshot?'Fin du mois':'Fin janvier';
+const horizon = () => dayLabel(1)+' au '+dayLabel(view.curve.length);
+const monthLabel = () => snapshot?'Fin du mois · '+dayLabel(view.monthDays):'Fin janvier estimée';
 const kind = {transfer:'Virement',saving:'Épargne',commitment:'Charge',salary:'Revenu',variable:'Vie courante',extra:'Hors budget'};
 const pending = () => events.filter(([id])=>!state.paid.includes(id));
 const total = rows => rows.reduce((v,r)=>v+r[4],0);
@@ -38,11 +41,20 @@ const amount = v => `<strong class="money ${v>0?'positive':''}">${v>0?'+':''}${m
 const button = (action,text,cls='primary') => `<button class="${cls}" data-action="${action}">${text}</button>`;
 const line = (label,value,cls='') => `<div class="line ${cls}"><span>${label}</span><strong>${value}</strong></div>`;
 const isBlocked = () => view.status!=='available';
-const title = text => `<div class="heading"><h1>${text}</h1><span>${icon('calendar',17)}1er janvier 2027</span></div>`;
-$('#setup').innerHTML=icon('edit');
+const title = text => snapshot?
+  `<div class="heading"><h1>${text}</h1><span>Lecture seule</span></div>
+   <div class="masked">Données fictives · ${dayLabel(1)} à ${dayLabel(view.curve.length)} · Clôture à ${dayLabel(view.monthDays)}<br>Les montants transformés ne reflètent pas ton compte.
+   ${snapshot.stale?'<br>Solde de la copie périmé. Observation simulée.':''}
+   ${snapshot.reviewed?'<br>Échéance manuelle revue pour cet essai.':''}</div>` : `<div class="heading"><h1>${text}</h1><span>${icon('calendar',17)}1er janvier 2027</span></div>`;
+if(snapshot){
+  document.body.classList.add('readonly');
+  $('.tools').innerHTML=button('source',icon('info',17)+'Copie fictive','soft');
+}else{
+  $('#setup').innerHTML=icon('edit');
 $('#examples').innerHTML='<i></i>Démo'+icon('right',14);
+}
 $('#nav').innerHTML=screens.map(([key,label,id],i)=>
-  (i===2?'<button class="add" data-action="add" aria-label="Ajouter une dépense">'+icon('plus',24)+'</button>':'')+
+  (!snapshot&&i===2?'<button class="add" data-action="add" aria-label="Ajouter une dépense">'+icon('plus',24)+'</button>':'')+
   `<a href="#${key}">${icon(id)}<span>${label}</span></a>`).join('');
 
 function notice(text) {
@@ -61,7 +73,7 @@ function blocked() {
 function hero() {
   const waves=Array.from({length:26},(_,i)=>`<path d="M${-25+i*7} 290 C${160+i*5} ${60-i*5} ${230+i*6} ${365-i*5} 500 ${-5-i*7}"/>`).join('');
   return `<section class="hero"><svg aria-hidden="true" viewBox="0 0 480 255" preserveAspectRatio="none">${waves}</svg>
-    <div class="hero-label">${icon('bag',19)}Disponible pour un achat</div>
+    <div class="hero-label">${icon('bag',19)}${snapshot?'Plafond fictif':'Disponible pour un achat'}</div>
     <div class="big${view.extra>=10000000?' long':''}" id="cap">${money(view.extra)}</div>
     <p>${view.margin<0?"Il manque "+money(-view.margin)+" pour préserver ta réserve sans revenu futur.":"Après les sorties prévues, hors revenus à venir."}</p>
     <div class="actions">${button('simulate',icon('up',18)+'Tester un achat','white')}
@@ -69,20 +81,20 @@ function hero() {
 }
 function balanceCard() {
   return `<section class="card account"><span class="tile blue">${icon('bank')}</span>
-  <div><small>Compte courant</small><strong>${view.status==='stale_balance'?'Solde à vérifier':money(view.balance??state.opening)}</strong></div>
-  ${button('balance',icon('edit',17)+'Actualiser','soft')}</section>`;
+  <div><small>${snapshot?'Compte simulé':'Compte courant'}</small><strong>${view.status==='stale_balance'?'Solde à vérifier':money(view.balance??state.opening)}</strong></div>
+  ${snapshot?button('source','Origine','soft'):button('balance',icon('edit',17)+'Actualiser','soft')}</section>`;
 }
 function risk() {
   if(isBlocked())return '';
-  if(view.overdraft)return button('risk',icon('warn')+'<span>Risque de découvert le '+jan(view.overdraft)+'</span>'+icon('right',16),'risk');
-  if(view.below)return button('risk',icon('info')+'<span>Réserve entamée dès le '+jan(view.below)+'</span>'+icon('right',16),'risk');
+  if(view.overdraft)return button('risk',icon('warn')+'<span>Risque de découvert le '+dayLabel(view.overdraft)+'</span>'+icon('right',16),'risk');
+  if(view.below)return button('risk',icon('info')+'<span>Réserve entamée dès le '+dayLabel(view.below)+'</span>'+icon('right',16),'risk');
   return '';
 }
 function listRow(row, done=false) {
   const [id,label,type,day,v]=row;
   return `<button class="row" data-action="item-${id}">
     <span class="tile ${type}">${icon(done?'check':icons[id]?id:'bag')}</span>
-    <span class="descriptor"><b>${label}</b><small>${done?'1er janv.':jan(day)} · ${kind[type]}</small></span>
+    <span class="descriptor"><b>${label}</b><small>${done?'1er janv.':dayLabel(day)} · ${snapshot?row[5]+(row[6]?' · retard':''):kind[type]}</small></span>
     ${amount(v)}${icon('right',16)}</button>`;
 }
 const rows = (items,done=false) => items.map(e=>listRow(e,done)).join('') || '<p class="empty">Aucun mouvement dans cette liste.</p>';
@@ -99,24 +111,26 @@ function upcoming(){
   return `<section class="card upcoming"><div class="paneltitle"><h2>Prochaines sorties</h2>
   <a href="#mouvements" data-action="all">Tout voir ${icon('arrow',15)}</a></div>
   ${rows(due.slice(0,5))}${more}
-  <div class="foot"><span>${state.quality==='gap'?'Sorties connues':'À payer en janvier'}</span><strong>${money(-total(due)||0)}</strong></div></section>`;
+  <div class="foot"><span>${snapshot?'Sorties sur la période':state.quality==='gap'?'Sorties connues':'À payer en janvier'}</span><strong>${money(-total(due)||0)}</strong></div></section>`;
 }
 function reading(day){
   const before=view.before[day-1], close=view.curve[day-1];
-  return jan(day)+' · '+(close!==before?'Avant crédit '+money(before)+' · ':'')+'Clôture '+money(close);
+  return dayLabel(day)+' · '+(close!==before?'Avant crédit '+money(before)+' · ':'')+'Clôture '+money(close);
 }
 function chart(){
+  const count=view.curve.length;
+  const ticks=snapshot?[0,1,2,3,4].map(i=>1+Math.round(i*(count-1)/4)):[1,8,15,22,31];
   const W=600, H=172, vals=[...view.curve,...view.before,0,view.reserve],
-    max=Math.max(...vals), min=Math.min(...vals), x=i=>8+i*(W-16)/30,
+    max=Math.max(...vals), min=Math.min(...vals), x=i=>8+i*(W-16)/(count-1),
     y=v=>10+(max-v)*(H-20)/Math.max(1,max-min);
   let d='M'+x(0)+' '+y(view.before[0]);
-  for(let i=0;i<31;i++)d+=' L'+x(i)+' '+y(view.before[i])+' V'+y(view.curve[i]);
+  for(let i=0;i<count;i++)d+=' L'+x(i)+' '+y(view.before[i])+' V'+y(view.curve[i]);
   const lx=x(view.lowDay-1),ly=y(view.low);
   return `<section class="card chart"><div class="paneltitle"><h2>Trajectoire du solde</h2>
       ${button('forecast',icon('info',19)+'<span class="sr">Comprendre la trajectoire</span>','icon')}</div>
-    <div class="stats"><div><small>Fin janvier estimée</small><strong id="closing">${money(view.closing)}</strong></div>
-    <div><small>Point bas · ${jan(view.lowDay)}</small><strong class="${view.low<0?'negative':''}">${money(view.low)}</strong></div></div>
-    <small class="assumption">${pending().some(e=>e[0]==='income')?"Si le salaire arrive le 28 janvier":"Salaire déjà crédité"} · 15 € par jour</small>
+    <div class="stats"><div><small>${monthLabel()}</small><strong id="closing">${money(view.closing)}</strong></div>
+    <div><small>Point bas · ${dayLabel(view.lowDay)}</small><strong class="${view.low<0?'negative':''}">${money(view.low)}</strong></div></div>
+    <small class="assumption">${snapshot?'Entrées conditionnelles':pending().some(e=>e[0]==='income')?"Si le salaire arrive le 28 janvier":"Salaire déjà crédité"} · ${snapshot?money(snapshot.dayBudget):'15 €'} par jour</small>
     <div class="plot">
       <svg viewBox="0 0 600 172" preserveAspectRatio="none" aria-hidden="true">
         <defs><linearGradient id="wash" x1="0" x2="0" y1="0" y2="1"><stop stop-color="#7162fa" stop-opacity=".29"/><stop offset="1" stop-color="#7162fa" stop-opacity=".02"/></linearGradient></defs>
@@ -126,9 +140,9 @@ function chart(){
         <path d="${d}" stroke="#5949db" stroke-width="2.6" vector-effect="non-scaling-stroke" fill="none" stroke-linejoin="round" stroke-linecap="round"/>
       </svg>
       <span class="dot" style="left:${lx/6}%;top:${ly/H*100}%"></span>
-      <input type="range" min="1" max="31" value="${view.lowDay}" aria-label="Consulter le solde par jour" aria-valuetext="${reading(view.lowDay)}"/>
+      <input type="range" min="1" max="${count}" value="${view.lowDay}" aria-label="Consulter le solde par jour" aria-valuetext="${reading(view.lowDay)}"/>
     </div>
-    <div class="axis">${[1,8,15,22,31].map(n=>'<span>'+jan(n)+'</span>').join('')}</div>
+    <div class="axis">${ticks.map(n=>'<span>'+dayLabel(n)+'</span>').join('')}</div>
     <div id="reading"><span class="dash"></span>Réserve de ${money(view.reserve)}<span class="separator">·</span> Glisse sur la courbe</div>
     </section>`;
 }
@@ -138,6 +152,9 @@ function home(){
 }
 
 function movements(){
+  if(snapshot)return title('Mouvements')+`<section class="card narrow">
+    <h2>Flux prévus · ${events.length}</h2><p>Les opérations passées sont déjà dans le solde de départ. Le budget quotidien est affiché séparément.</p>
+    ${rows(events)}</section>`;
   const done=tab==='past', list=done?[...extras(),...events.filter(e=>state.paid.includes(e[0]))]:pending();
   return title('Mouvements')+`<section class="card narrow">
     <div class="switch">${button('upcoming','À venir · '+pending().length,done?'':'active')}
@@ -148,21 +165,21 @@ function plan(){
   return title('Prévoir')+(isBlocked()?blocked():risk()+`<div class="layout"><div class="stack">${chart()}
     <section class="card"><h2>Tester une dépense</h2><p>Vérifie son effet sur la réserve et le point bas du mois.</p>
     ${button('simulate','Tester un achat '+icon('arrow',17))}</section></div>
-    <div class="stack"><section class="card"><h2>Scénario de janvier</h2>
-    ${line('Solde actuel',money(view.balance))+line('Débits à venir',money(-view.due))+line('Vie courante',money(-view.living))}
+    <div class="stack"><section class="card"><h2>${snapshot?monthLabel():"Scénario de janvier"}</h2>
+    ${line(snapshot?'Solde fictif à J0':'Solde actuel',money(view.balance))+line('Débits à venir',money(-view.monthDue))+line('Vie courante',money(-view.monthLiving))}
     ${line('Sans revenu futur',money(view.without),'strong')+line('Entrées attendues',money(view.closing-view.without))}
     ${line('Clôture estimée',money(view.closing),'total')}
     <p>Les revenus à venir restent incertains. Ils sont exclus du plafond d'achat.</p></section>
-    <section class="card"><h2>Revenus attendus</h2>${rows(pending().filter(e=>e[4]>0))}</section></div></div>`);
+    <section class="card"><h2>${snapshot?'Entrées du mois':'Revenus attendus'}</h2>${rows(pending().filter(e=>e[4]>0&&e[3]<=view.monthDays))}</section></div></div>`);
 }
 function accounts(){
-  const transfers=events.filter(e=>['transfer','saving'].includes(e[2]));
+  const transfers=events.filter(e=>e[4]<0&&['transfer','saving','investment'].includes(e[2]));
   return title('Comptes')+`<div class="layout"><div class="stack">${balanceCard()}
     ${isBlocked()?blocked():`<section class="card"><h2>Sur le compte payeur</h2>${line('Reste avant vie courante',money(view.remaining))}
     ${line('Moyenne quotidienne',money(view.daily))+line('Réserve protégée',money(view.reserve))}
     ${button('breakdown','Voir le calcul '+icon('right',17),'soft')}</section>`}</div>
     <section class="card"><h2>Virements et épargne</h2>
-    <p>Confirme un départ du compte courant pour retirer la réservation correspondante.</p>
+    <p>${snapshot?'Sorties réservées sur toute la période. Les comptes destinataires sont exclus.':'Confirme un départ du compte courant pour retirer la réservation correspondante.'}</p>
     ${transfers.map(e=>listRow(e,state.paid.includes(e[0]))).join('')}
     ${line('Encore à transférer',money(-total(transfers.filter(e=>!state.paid.includes(e[0])))||0),'total')}</section></div>`;
 }
@@ -174,7 +191,7 @@ function paint(){
     else a.removeAttribute('aria-current');
   });
   main.innerHTML=({accueil:home,mouvements:movements,prevoir:plan,comptes:accounts})[page]();
-  document.title='Flow · '+screens.find(r=>r[0]===page)[1]+' · Démo V7';
+  document.title='Flow · '+screens.find(r=>r[0]===page)[1]+(snapshot?' · Copie fictive':' · Démo V7');
 }
 function navigate(){
   if(sheet.open)sheet.close();
@@ -206,14 +223,14 @@ sheet.addEventListener('click',e=>{
 });
 function breakdown(){
   if(isBlocked())return;
-  show('Calcul du plafond',`<p>Compte courant · Du 1er au 31 janvier inclus</p>
-  ${line('Solde observé',money(view.balance))}
-  ${['commitment','transfer','saving'].map(type=>line(({commitment:'Charges à venir',transfer:'Virements',saving:'Épargne'})[type],money(total(pending().filter(e=>e[2]===type))))).join('')}
+  show('Calcul du plafond',`<p>${snapshot?'Compte simulé · Du '+horizon():'Compte courant · Du 1er au 31 janvier inclus'}</p>
+  ${line(snapshot?'Solde fictif à J0':'Solde observé',money(view.balance))}
+  ${(snapshot?['commitment','transfer','saving','investment']:['commitment','transfer','saving']).map(type=>line(({commitment:'Charges à venir',transfer:'Virements',saving:'Épargne',investment:'Investissements'})[type],money(total(pending().filter(e=>e[2]===type&&e[4]<0))))).join('')}
   ${line('Réserve protégée',money(-view.reserve))}
   ${line('Reste avant vie courante',money(view.remaining),'strong')}
   ${line('Vie courante restante',money(-view.living))}
   ${line('Disponible pour un achat',money(view.extra),'total')}
-  <p>Budget de 15 € par jour, diminué des dépenses courantes déjà saisies aujourd'hui. Les revenus à venir sont exclus.</p>
+  <p>Budget de ${snapshot?money(snapshot.dayBudget):'15 €'} par jour, diminué des dépenses courantes déjà saisies aujourd'hui. Les revenus à venir sont exclus.</p>
   ${view.margin<0?line('Manque à couvrir',money(-view.margin),'negative'):''}
   ${button('simulate','Tester un achat')}`);
 }
@@ -227,7 +244,7 @@ function field(name,label,value=''){
 }
 function simulate(){
   if(isBlocked())return;
-  show('Tester un achat',`<p>Simulation sans enregistrement. L'achat serait débité aujourd'hui.</p>
+  show('Tester un achat',`<p>Simulation sans enregistrement. L'achat serait débité ${snapshot?'à J0':"aujourd'hui"}.</p>
     <form id="simulation">${field('sum',"Montant de l'achat")}<div class="choices">
     ${[50,100,200,400].map(v=>'<button type="button" class="soft" data-action="pick-'+v+'">'+v+' €</button>').join('')}</div>
     <div id="impact" aria-live="polite"></div><button class="primary">Terminer</button></form>`);
@@ -238,11 +255,11 @@ function impact(){
   if(v===null||v<=0){target.textContent='Saisis un montant positif avec deux décimales au maximum.';return;}
   const slack=view.margin-v;
   const firstNegative=view.before.findIndex(balance=>balance<v);
-  const warning=firstNegative<0?'':line('Premier découvert après achat',jan(firstNegative+1),'negative');
+  const warning=firstNegative<0?'':line('Premier découvert après achat',dayLabel(firstNegative+1),'negative');
   target.innerHTML=`<div class="result ${slack<0?'short':''}">${slack<0?'Manque pour protéger la réserve':'Marge après achat'}<strong>${money(Math.abs(slack))}</strong>
     Réserve de ${money(view.reserve)} · Hors revenus futurs</div>
-  ${line('Fin janvier sans revenu futur',money(view.without-v))+line('Fin janvier estimée',money(view.closing-v))}
-  ${line('Point bas le '+jan(view.lowDay),money(view.low-v),view.low<v?'negative':'')+warning}`;
+  ${line(monthEnd+' sans revenu futur',money(view.without-v))+line(monthEnd+' estimée',money(view.closing-v))}
+  ${line('Point bas le '+dayLabel(view.lowDay),money(view.low-v),view.low<v?'negative':'')+warning}`;
 }
 function editBalance(){
   const choices=cases?`<label class="field">Solde initial fictif<select name="opening">
@@ -266,16 +283,22 @@ function openItem(id){
   const event=[...events,...extras()].find(r=>r[0]===id);
   if(!event)return;
   const [,label,type,day,v]=event, entry=['living','extra'].includes(id), done=state.paid.includes(id)||entry;
+  if(snapshot){
+    show(label,`<p>${event[5]} · ${dayLabel(day)}${event[6]?' · échéance passée encore due':''}</p>
+      <div class="detail">${amount(v)}</div><p>${v>0?'Entrée conditionnelle exclue du plafond.':'Sortie réservée une seule fois.'}
+      ${day>view.monthDays?'Après la clôture du mois, dans la période de calcul.':'Incluse dans la prévision du mois.'}</p>`);
+    return;
+  }
   const credit=v>0, verb=credit?'crédité':'débité';
   const info=done?"Annuler rétablit l'état précédent dans la démo.":credit?
     "La confirmation ajoute ce revenu au solde et retire la prévision correspondante.":
     "La confirmation retire cette réservation et déduit son montant du compte courant une seule fois.";
-  show(label,`<p>${kind[type]} · ${done?'1er janv.':jan(day)} 2027</p>
+  show(label,`<p>${kind[type]} · ${done?'1er janv.':dayLabel(day)} 2027</p>
     <div class="detail">${amount(v)}</div><p>${info}</p>
     ${isBlocked()?blocked():button('toggle-'+id,done?(entry?'Retirer la dépense':'Annuler la confirmation'):'Marquer comme '+verb)}`);
 }
 async function update(next,msg) {
-  if(busy)return;
+  if(snapshot||busy)return;
   busy=true;
   const controls=[...sheet.querySelectorAll('button')];controls.forEach(b=>b.disabled=true);
   try {
@@ -315,10 +338,18 @@ function toggle(id){
 document.addEventListener('click',e=>{
   const el=e.target.closest('[data-action]');if(!el||busy)return;
   const a=el.dataset.action;
+  if(snapshot&&a.startsWith('toggle-'))return;
   if(a.startsWith('item-'))return openItem(a.slice(5));
   if(a.startsWith('toggle-'))return toggle(a.slice(7));
   if(a.startsWith('pick-')){$('#simulation').elements.sum.value=a.slice(5);impact();return;}
+  if(snapshot&&!['source','close','all','simulate','breakdown','risk','forecast'].includes(a))return;
   switch(a){
+    case 'source':
+      show('Copie en lecture seule',`<p>Simulation technique uniquement. Aucun montant ne permet de décider combien dépenser.</p>
+        <p>Les montants ont été remplacés et les dates sont relatives. J0 désigne le début du test. Le rapprochement et la couverture sont supposés pour cet essai.</p>
+        <p>La clôture du mois à ${dayLabel(view.monthDays)} et le minimum jusqu'à ${dayLabel(view.curve.length)} peuvent porter sur deux mois différents. Les débits précèdent les crédits du jour.</p>
+        <p>Aucun accès à la banque depuis cette page. Aucun changement de la copie ou de Flow.</p>`);
+      break;
     case 'close':sheet.close();break;
     case 'all':tab='upcoming';break;
     case 'upcoming':case 'past':tab=a;paint();break;
@@ -335,10 +366,10 @@ document.addEventListener('click',e=>{
     case 'complete':update({...state,quality:'ready'},'Calendrier fictif confirmé');break;
     case 'risk':case 'forecast':
       show('Trajectoire du solde',line('Fin de mois estimée',money(view.closing))+line('Sans entrée future',money(view.without))+
-        line('Minimum le '+jan(view.lowDay),money(view.low),'strong')+
-        (view.below?line('Réserve entamée dès le',jan(view.below)):'')+
-        (view.overdraft?line('Premier découvert',jan(view.overdraft),'negative'):'')+
-        "<p>Le point bas tient compte des débits avant les crédits du même jour. La réserve reste sur le compte. La courbe représente les soldes successifs du scénario.</p>"+button('simulate','Tester un achat'));break;
+        line('Minimum le '+dayLabel(view.lowDay),money(view.low),'strong')+
+        (view.below?line('Réserve entamée dès le',dayLabel(view.below)):'')+
+        (view.overdraft?line('Premier découvert',dayLabel(view.overdraft),'negative'):'')+
+        "<p>Le point bas tient compte des débits avant les crédits du même jour. La réserve est un seuil à protéger. La courbe représente les soldes successifs du scénario.</p>"+button('simulate','Tester un achat'));break;
   }
 });
 document.addEventListener('input',e=>{
@@ -349,7 +380,7 @@ document.addEventListener('input',e=>{
     e.target.setAttribute('aria-valuetext',label);
     $('#reading').textContent=label;
     const dot=$('.dot'),max=Math.max(...view.curve,...view.before,0,view.reserve),min=Math.min(...view.curve,...view.before,0);
-    dot.style.left=(8+(day-1)*584/30)/6+'%';dot.style.top=(10+(max-v)*152/(max-min))/1.72+'%';
+    dot.style.left=(8+(day-1)*584/(view.curve.length-1))/6+'%';dot.style.top=(10+(max-v)*152/Math.max(1,max-min))/1.72+'%';
   }
 });
 document.addEventListener('submit',e=>{
@@ -360,6 +391,7 @@ document.addEventListener('submit',e=>{
     if(value===null||value<=0){impact();return;}
     sheet.close();return;
   }
+  if(snapshot)return;
   const balance=form.id==='balance';
   const type=balance?'opening':form.elements.type.value;
   const value=cases?(balance?Number(form.elements.opening.value):type==='extra'?10000:1000):

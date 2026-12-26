@@ -231,3 +231,10 @@ input{width:100%;min-width:0;border:none;background:none;font-size:20px;padding:
   .line{font-size:13px}
 }
 @media(prefers-reduced-motion:no-preference){dialog[open]{animation:arrive .16s ease-out}@keyframes arrive{from{transform:translateY(12px);opacity:0}to{transform:none;opacity:1}}}
+/* One immutable, masked replay. No entry or approval controls. */
+.masked{margin:0 0 16px;padding:12px 15px;border-radius:14px;background:#fff2da;color:#783a0b;font-size:14px;line-height:1.55;font-weight:550}
+.readonly .heading{margin-bottom:12px}
+.readonly .tools .soft{font-size:13px;padding:0 12px}
+.readonly .descriptor b{overflow-wrap:anywhere}
+.readonly .stats strong{font-size:clamp(18px,4.6vw,25px)}
+@media(max-width:860px){.readonly nav{grid-template-columns:1fr 1.24fr 1fr 1fr}}

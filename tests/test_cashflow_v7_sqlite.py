@@ -16,6 +16,7 @@ from app.v2_migrations import ensure_v2_schema
 from app.v36_migrations import ensure_v36_schema
 from maintenance.compare_cashflow_v7 import main
 from maintenance import replay_cashflow_v7 as replay
+from maintenance import preview_cashflow_v7 as preview_ui
 
 
 class SQLiteCashflowTests(unittest.TestCase):
@@ -76,6 +77,104 @@ class SQLiteCashflowTests(unittest.TestCase):
         backup = self.path.parent / "flow-20270101-120000-000001.db"
         backup.write_bytes(self.path.read_bytes())
         return backup
+
+    def test_preview_copy_round_trip_across_month_end(self):
+        self.db.execute("UPDATE accounts SET balance_as_of='2027-01-26'")
+        self.plan("Private unique label", -84765, 27)
+        self.plan("Private investment", -5034, 28, "investment")
+        self.plan("Private income", 204100, 30, "salary")
+        self.recurring("Private transfer", -68075, 4, anchor="2027-02-04", kind="transfer")
+        backup = self.offline_backup()
+        before = backup.read_bytes()
+        files = set(backup.parent.iterdir())
+        with patch.object(replay, "_populate", wraps=replay._populate) as populate:
+            report, page = preview_ui.preview(backup, date(2027, 1, 26))
+            populate.assert_called_once()
+        self.assertEqual(report["status"], "compared")
+        self.assertEqual(backup.read_bytes(), before)
+        self.assertEqual(set(backup.parent.iterdir()), files)
+        self.assertIn("default-src 'none'", page)
+        for marker in ("Private", "84765", "204100", "68075", "2027-01-26", "2055-02-04",
+                       str(backup), "planned:", "recurring:"):
+            self.assertNotIn(marker, page)
+        payload = json.loads(page.split('type="application/json">')[1].split('</script>')[0])
+        view = payload["initial"]
+        self.assertIsNone(payload["cases"])
+        self.assertEqual((view["monthDays"], len(view["curve"])), (6, 30))
+        self.assertEqual((view["monthDue"], view["due"]), (1274+1411, 1274+1411+1685))
+        self.assertEqual(view["monthLiving"], 6 * 1500)
+        self.assertEqual(view["closing"], 1137 - 1274 - 1411 + 1548 - 6 * 1500)
+        self.assertEqual(view["closing"], view["curve"][5])
+        self.assertEqual(view["low"], view["closing"] - 1685 - 24 * 1500)
+        self.assertEqual(view["lowDay"], 30)
+        self.assertEqual(payload["events"][-1][3], 10)
+
+    def test_preview_source_is_read_only_even_during_projection(self):
+        backup = self.offline_backup()
+        populate = replay._populate
+
+        def checked(source, target, **kwargs):
+            self.assertEqual(source.execute("PRAGMA query_only").fetchone()[0], 1)
+            self.assertEqual(source.execute("PRAGMA trusted_schema").fetchone()[0], 0)
+            with self.assertRaises(sqlite3.OperationalError):
+                source.execute("UPDATE accounts SET id=id WHERE 0")
+            return populate(source, target, **kwargs)
+
+        with patch.object(replay, "_populate", side_effect=checked):
+            self.assertEqual(preview_ui.preview(backup, date(2027, 1, 1))[0]["status"], "compared")
+
+    def test_preview_never_renders_a_fallback_on_block(self):
+        backup = self.stale_copy()
+        for path, code in ((backup, "stale_balance"), (backup.parent / "flow.db", "backup_required")):
+            report, page = preview_ui.preview(path, date(2027, 1, 1))
+            self.assertEqual(report["status"], code)
+            self.assertIsNone(page)
+        Path(str(backup) + "-wal").touch()
+        report, page = preview_ui.preview(backup, date(2027, 1, 1))
+        self.assertEqual(report["status"], "closed_backup_required")
+        self.assertIsNone(page)
+
+    def test_preview_rejects_duplicate_and_unverified_sources(self):
+        self.plan("Private duplicate", -9876)
+        self.plan("Private duplicate", -9876)
+        report, page = preview_ui.preview(self.offline_backup(), date(2027, 1, 1))
+        self.assertEqual(report["status"], "possible_duplicate_plan")
+        self.assertIsNone(page)
+
+    def test_preview_manual_review_visible_only_on_verified_simulation(self):
+        backup = self.manual_copy()
+        day = date(2026, 12, 26)
+        original = backup.read_bytes()
+        with patch.object(replay.sys.stdin, "isatty", return_value=True), \
+                patch("builtins.input", return_value="2027-01-01"), redirect_stderr(io.StringIO()), \
+                patch.object(replay, "_read_observation", return_value=(day, 345678)):
+            report, page = preview_ui.preview(backup, day, observe_balance=True, review_manual=True)
+        self.assertEqual(report["backup_status"], "stale_balance")
+        self.assertIn('"stale":true,"reviewed":true,"observed":true', page)
+        self.assertNotRegex(page, "345678|Synthetic debit|2026-12-26")
+        self.assertEqual(backup.read_bytes(), original)
+        report, page = preview_ui.preview(backup, day, observe_balance=True)
+        self.assertEqual(report["status"], "unverified_recurrence")
+        self.assertIsNone(page)
+
+    def test_preview_cli_dry_run_private_create_and_no_overwrite(self):
+        backup = self.offline_backup()
+        path = backup.parent / "flow.html"
+        args = ["--as-of", "2027-01-01", "--backup", str(backup), "--output", str(path)]
+        with redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(preview_ui.main(args), 0)
+        self.assertEqual(json.loads(output.getvalue())["preview"], "dry_run")
+        self.assertFalse(path.exists())
+        with redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(preview_ui.main(args + ["--apply"]), 0)
+        self.assertEqual(json.loads(output.getvalue())["preview"], "created")
+        self.assertNotIn(str(path), output.getvalue())
+        self.assertEqual(path.stat().st_mode & 0o077, 0)
+        before = path.read_bytes()
+        with redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(preview_ui.main(args + ["--apply"]), 1)
+        self.assertEqual(json.loads(output.getvalue())["preview"], "output_exists")
+        self.assertEqual(before, path.read_bytes())
 
     def test_replay_cli_uses_only_synthetic_data_and_leaves_no_files(self):
         self.plan("Private salary", 245678, 15, "salary")

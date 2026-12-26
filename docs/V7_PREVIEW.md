@@ -99,3 +99,65 @@ installable ou prévision pluriannuelle. Les résultats d'une comparaison
 V6/V7 sur données transformées ne certifient pas le solde de la sauvegarde.
 Les conditions de raccordement de [V7_CASHFLOW.md](V7_CASHFLOW.md) restent
 applicables. L'arrêt de la démonstration ne demande aucune migration.
+
+## Lecture seule d'une simulation SQLite
+
+Ce second mode emprunte le même parcours que
+[la comparaison sur copie](V7_CASHFLOW.md). Il génère une page autonome.
+Il ne sert aucune route et n'ouvre aucune connexion depuis le navigateur.
+Le navigateur ne reçoit ni base, ni libellés, ni identifiants de lignes.
+Les montants sont remplacés et les dates deviennent des jours relatifs.
+La structure des échéances reste potentiellement identifiable. Conserver
+la page en privé et ne jamais la versionner.
+
+Le remplacement des montants ne conserve ni les proportions ni le niveau
+du solde. Un déficit simulé ne permet aucune conclusion sur le compte réel.
+Le rapprochement, la couverture et le budget de 15 € par jour sont des
+hypothèses du scénario synthétique. Le calcul du plafond porte sur tout
+l'horizon et la clôture sur les seuls jours du mois courant. Le jour de
+départ est J0. La courbe présente les débits avant les crédits.
+
+### Essai sur le poste local
+
+Depuis la racine de la branche V7, utiliser une sauvegarde indépendante,
+fermée et autorisée, produite par le script de sauvegarde Flow.
+Exemple de commande avec un nom fictif à adapter.
+
+```sh
+python3 -m maintenance.preview_cashflow_v7 \
+  --backup "$HOME/flow-finance-backups/flow-20270101-120000-000001.db" \
+  --as-of 2027-01-01
+```
+
+- Sans option, seul un diagnostic JSON est imprimé. Un résultat
+  `preview=dry_run` indique que la page a pu être construite en mémoire.
+- Pour enregistrer une page locale, ajouter
+  `--apply --output "$HOME/Flow_V7_Lecture.html"`. Le fichier doit être
+  nouveau et privé. Une destination existante est refusée. Ouvrir la page
+  directement dans le navigateur, sans exposer de serveur à Internet.
+- En cas de blocage, aucune page de secours n'est créée. Un ancien fichier
+  reste inchangé. Vérifier `preview=created` avant d'interpréter le résultat.
+- Pour une copie périmée, `--observe-balance` permet une observation locale
+  vérifiée à la date de référence. Ajouter `--review-manual` uniquement pour
+  la série manuelle déjà identifiée et vérifiée. Ces deux options suivent
+  les mêmes règles et invites privées que la comparaison V7. Une date ou un
+  solde incertain impose d'interrompre le test. Ne transmettre aucune saisie.
+- Une confirmation temporaire et un solde de copie périmé restent signalés
+  en haut de la page. Fermer le fichier termine la simulation. La copie
+  SQLite et la V6 ne sont jamais modifiées.
+
+Les actions de saisie et de rapprochement sont absentes. Le test d'achat
+est un calcul éphémère. L'onglet Mouvements liste uniquement les flux retenus
+pour la prévision. Il ne restitue pas l'historique bancaire.
+
+### Non-régression
+
+```sh
+python3 -m unittest discover -s tests -p 'test_cashflow_v7*.py'
+```
+
+Les tests couvrent le refus de la base active et des fichiers annexes,
+la lecture seule, la conservation de la copie octet par octet, le blocage
+des doublons, la revue manuelle temporaire, la confidentialité du JSON,
+la protection contre l'écrasement et la distinction entre clôture à J+5
+et horizon à J+29 sur une copie intégralement fictive.
