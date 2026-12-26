@@ -223,6 +223,32 @@ sur les montants et la détection de certains commerçants peuvent changer.
 Les objectifs purement comptables sans flux et la prédiction de salaire
 par fiches de paie sont hors périmètre de cet horizon explicite.
 
+### Diagnostic des récurrences avant toute saisie
+
+Ajouter `--check-recurrences` à la commande de simulation locale, sans
+`--observe-balance`. Le diagnostic lit les métadonnées des débits récurrents
+actifs sur le seul compte admissible, hors détections rejetées. Il ne demande
+aucun solde et ne calcule aucune projection. Le mode `--observe-balance`
+effectue aussi ce contrôle avant la saisie et s'arrête si une ligne bloque.
+
+Le rapport `recurrence_check` indique le nombre de lignes distinctes bloquées
+dans `blocked`. Les motifs peuvent se cumuler sur une même ligne.
+
+| Champ | Contrôle local |
+| --- | --- |
+| `detection_pending` | Détection en attente de validation. |
+| `validation_required` | Statut métier hors des valeurs admises par le moteur. |
+| `missing_last_seen` | Dernière observation absente sur une série automatique acceptée. |
+| `invalid_last_seen` | Date de dernière observation illisible. |
+| `stale_last_seen` | Dernière observation au-delà de `threshold_days`, actuellement 45 jours. |
+| `stale_quarterly_or_yearly` | Sous-ensemble du motif précédent dont le rythme peut expliquer le délai. |
+
+Une série ancienne peut correspondre à un historique incomplet. Vérifier
+les relevés et la périodicité avant toute décision. Aucune charge n'est
+validée, désactivée ou supprimée par le diagnostic. `unverified_recurrence`
+renvoie le code 1. `recurrences_clear` renvoie le code 0 et ne certifie
+ni la fraîcheur du solde ni l'exhaustivité du calendrier.
+
 ### Observation locale si le solde de la sauvegarde est périmé
 
 Le mode par défaut reste bloqué sur `stale_balance`. Pour comparer les moteurs

@@ -132,6 +132,72 @@ class SQLiteCashflowTests(unittest.TestCase):
         self.db.execute("UPDATE accounts SET balance_as_of='2023-12-01'")
         return self.offline_backup()
 
+    def test_recurrence_diagnosis_counts_each_blocked_row_once(self):
+        self.recurring("Pending")
+        self.recurring("Confirmed detection")
+        self.db.execute("UPDATE recurring_transactions SET validation_status='pending'")
+        self.db.execute("UPDATE recurring_transactions SET detection_status='proposed' WHERE id=1")
+        self.recurring("Missing")
+        self.db.execute("UPDATE recurring_transactions SET source_type='history' WHERE id=3")
+        backup = self.stale_copy()
+        original = backup.read_bytes()
+        report = replay.replay(backup, date(2026, 12, 26), check_recurrences=True)
+        self.assertEqual(report["status"], "unverified_recurrence")
+        self.assertEqual(report["blocked"], 3)
+        self.assertEqual(report["reasons"]["validation_required"], 2)
+        self.assertEqual(report["reasons"]["detection_pending"], 1)
+        self.assertEqual(report["reasons"]["missing_last_seen"], 1)
+        self.assertEqual(backup.read_bytes(), original)
+
+    def test_recurrence_diagnosis_age_boundary_and_long_cycles(self):
+        for day, frequency in [("2026-11-11", "monthly"), ("2026-11-10", "monthly"),
+                               ("2026-11-10", "quarterly"), ("2026-11-10", "yearly"),
+                               ("invalid", "monthly")]:
+            self.recurring(frequency, frequency=frequency)
+            self.db.execute("UPDATE recurring_transactions SET source_type='auto',last_seen_date=? "
+                            "WHERE id=last_insert_rowid()", (day,))
+        r = replay.replay(self.stale_copy(), date(2026, 12, 26), check_recurrences=True)
+        self.assertEqual(r["threshold_days"], 45)
+        self.assertEqual(r["blocked"], 4)
+        self.assertEqual(r["reasons"]["stale_last_seen"], 3)
+        self.assertEqual(r["reasons"]["invalid_last_seen"], 1)
+        self.assertEqual(r["stale_quarterly_or_yearly"], 2)
+
+    def test_recurrence_diagnosis_scope_and_exclusions(self):
+        self.db.execute("INSERT INTO accounts(name,include_in_safe_to_spend) VALUES('B',0)")
+        self.recurring("Rejected")
+        self.recurring("Inactive")
+        self.recurring("Other account")
+        self.recurring("Credit", amount=1000, kind="salary")
+        self.db.execute("UPDATE recurring_transactions SET validation_status='pending'")
+        self.db.execute("UPDATE recurring_transactions SET detection_status='rejected' WHERE id=1")
+        self.db.execute("UPDATE recurring_transactions SET is_active=0 WHERE id=2")
+        self.db.execute("UPDATE recurring_transactions SET account_id=2 WHERE id=3")
+        self.recurring("Manual")
+        with patch.object(replay, "_simulate") as simulate:
+            r = replay.replay(self.stale_copy(), date(2026, 12, 26), check_recurrences=True)
+        simulate.assert_not_called()
+        self.assertEqual((r["status"], r["blocked"]), ("recurrences_clear", 0))
+        self.assertEqual(r["backup_status"], "stale_balance")
+
+    def test_recurrence_diagnosis_cli_redacted_before_balance_prompt(self):
+        self.recurring("Private service", amount=-987654)
+        self.db.execute("UPDATE recurring_transactions SET source_type='detected',"
+                        " last_seen_date='2025-01-03'")
+        backup = self.stale_copy()
+        args = ["--as-of", "2026-12-26", "--backup", str(backup)]
+        for mode in ("--check-recurrences", "--observe-balance"):
+            with patch.object(replay, "_read_observation") as prompt, \
+                    patch.object(replay, "_populate") as populate, redirect_stdout(io.StringIO()) as out:
+                self.assertEqual(replay.main(args + [mode]), 1)
+            prompt.assert_not_called()
+            populate.assert_not_called()
+            self.assertNotRegex(out.getvalue(), "Private|987654|2025|2026|review_ids")
+            r = json.loads(out.getvalue())
+            self.assertEqual(r["mode"], "recurrence_check")
+            self.assertEqual(r["blocked"], 1)
+            self.assertEqual(r["reasons"]["stale_last_seen"], 1)
+
     def test_local_observation_replaces_both_fields_only_in_synthetic_run(self):
         backup = self.stale_copy()
         original = backup.read_bytes()

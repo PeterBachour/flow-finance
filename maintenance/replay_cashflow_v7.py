@@ -13,7 +13,9 @@ from datetime import date, timedelta
 from pathlib import Path
 
 from app.cashflow_v7_sqlite import ReviewRequired, _compare, _snapshot
-from app.safe_to_spend import STALE_BALANCE_DAYS
+from app.commitment_engine import _status_for
+from app.financial_engine_v2 import VALID_RECURRING_STATUSES
+from app.safe_to_spend import RECURRING_STALE_DAYS, STALE_BALANCE_DAYS
 from app.spending_classification import VARIABLE_CATEGORIES, normalize
 
 
@@ -190,8 +192,50 @@ def _simulate(db, today):
             "components": [k for k, v in report["month_end_bridge_cents"].items() if v]}
 
 
-def replay(path: Path, as_of: date, *, observe_balance=False) -> dict:
+def _check_recurrences(source, account, as_of):
+    """Count all blockers on the eligible account without selecting amounts or labels."""
+    reasons = {"detection_pending": 0, "missing_last_seen": 0, "invalid_last_seen": 0,
+               "stale_last_seen": 0, "validation_required": 0}
+    blocked = long_cycle = 0
+    cursor = source.cursor()
+    cursor.row_factory = sqlite3.Row
+    for row in cursor.execute("""
+        SELECT is_active,detection_status,source_type,last_seen_date,validation_status,frequency
+        FROM recurring_transactions
+        WHERE account_id=? AND is_active=1 AND amount_cents<0
+    """, (account,)):
+        status, _ = _status_for(row, as_of)
+        if status == "rejected":
+            continue
+        invalid = row["validation_status"] not in VALID_RECURRING_STATUSES
+        if status == "confirmed" and not invalid:
+            continue
+        blocked += 1
+        if status == "probable":
+            reasons["detection_pending"] += 1
+        elif status == "stale":
+            if not row["last_seen_date"]:
+                reasons["missing_last_seen"] += 1
+            else:
+                try:
+                    date.fromisoformat(row["last_seen_date"])
+                except ValueError:
+                    reasons["invalid_last_seen"] += 1
+                else:
+                    reasons["stale_last_seen"] += 1
+                    if row["frequency"] in {"quarterly", "yearly"}:
+                        long_cycle += 1
+        if invalid:
+            reasons["validation_required"] += 1
+    return {"status": "unverified_recurrence" if blocked else "recurrences_clear",
+            "blocked": blocked, "reasons": reasons, "threshold_days": RECURRING_STALE_DAYS,
+            "stale_quarterly_or_yearly": long_cycle}
+
+
+def replay(path: Path, as_of: date, *, observe_balance=False, check_recurrences=False) -> dict:
     summary = {"mode": "synthetic_only"}
+    if check_recurrences:
+        summary["mode"] = "recurrence_check"
     try:
         if not re.fullmatch(r"flow-\d{8}-\d{6}-\d{6}\.db", path.name) or path.is_symlink():
             raise ReviewRequired("backup_required")
@@ -210,17 +254,22 @@ def replay(path: Path, as_of: date, *, observe_balance=False) -> dict:
                 if source.execute("PRAGMA quick_check").fetchone() != ("ok",):
                     raise ReviewRequired("integrity_error")
                 observation = None
-                if observe_balance:
-                    rows = source.execute("SELECT balance_as_of,currency FROM accounts "
+                if observe_balance or check_recurrences:
+                    rows = source.execute("SELECT id,balance_as_of,currency FROM accounts "
                                           "WHERE is_active=1 AND include_in_safe_to_spend=1").fetchall()
                     if len(rows) != 1:
                         raise ReviewRequired("account_scope")
-                    previous, currency = rows[0]
+                    account, previous, currency = rows[0]
                     if currency != "EUR":
                         raise ReviewRequired("unsupported_currency")
-                    if not previous or (as_of - date.fromisoformat(previous)).days <= STALE_BALANCE_DAYS:
+                    stale = previous and (as_of - date.fromisoformat(previous)).days > STALE_BALANCE_DAYS
+                    if stale:
+                        summary["backup_status"] = "stale_balance"
+                    if observe_balance and not stale:
                         raise ReviewRequired("stale_backup_required")
-                    summary["backup_status"] = "stale_balance"
+                    diagnosis = _check_recurrences(source, account, as_of)
+                    if check_recurrences or diagnosis["blocked"]:
+                        return {**summary, "mode": "recurrence_check", **diagnosis}
                     observation = _read_observation(as_of)
                     summary["mode"] = "synthetic_with_local_observation"
                 _populate(source, target, observation=observation)
@@ -239,13 +288,17 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--backup", required=True, type=Path)
     parser.add_argument("--as-of", required=True, type=date.fromisoformat)
-    parser.add_argument("--observe-balance", action="store_true",
-                        help="Enter a new same-day bank observation locally for a stale backup. "
-                        "Only the synthetic scenario changes.")
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--observe-balance", action="store_true",
+                       help="Enter a new same-day bank observation locally for a stale backup. "
+                       "Only the synthetic scenario changes.")
+    modes.add_argument("--check-recurrences", action="store_true",
+                       help="Count recurring debit blockers without prompting or projecting.")
     args = parser.parse_args(argv)
-    report = replay(args.backup, args.as_of, observe_balance=args.observe_balance)
+    report = replay(args.backup, args.as_of, observe_balance=args.observe_balance,
+                    check_recurrences=args.check_recurrences)
     print(json.dumps(report, sort_keys=True))
-    return 0 if report["status"] == "compared" else 1
+    return 0 if report["status"] in {"compared", "recurrences_clear"} else 1
 
 
 if __name__ == "__main__":
