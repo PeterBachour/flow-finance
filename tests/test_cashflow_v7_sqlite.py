@@ -92,6 +92,90 @@ class SQLiteCashflowTests(unittest.TestCase):
                          {"credits": 0, "debits": 0, "living": -46500})
         self.assertEqual(result["v7_minus_v6_cents"]["remaining_before_living_vs_clamped_total"], -195000)
 
+    def assert_duplicate_blocked(self, kind, amount):
+        ids = [self.plan("Private Demo", amount, 28, kind) for _ in range(2)]
+        self.db.commit()
+        original = self.path.read_bytes()
+        self.assertEqual(self.report(), {
+            "status": "possible_duplicate_plan",
+            "review_ids": [f"planned:{i}" for i in ids],
+        })
+        self.assertEqual(self.path.read_bytes(), original)
+
+    def test_duplicate_salary(self):
+        self.assert_duplicate_blocked("salary", 200000)
+
+    def test_duplicate_commitment(self):
+        self.assert_duplicate_blocked("commitment", -11000)
+
+    def test_duplicate_transfer(self):
+        self.assert_duplicate_blocked("transfer", -40000)
+
+    def test_duplicate_saving(self):
+        self.assert_duplicate_blocked("saving", -10000)
+
+    def test_duplicate_refund(self):
+        self.assert_duplicate_blocked("refund", 6000)
+
+    def test_label_normalization_and_category_change_cannot_hide_duplicate(self):
+        self.plan("  PRIVATE  demo ", -2000)
+        self.plan("Private demo", -2000, kind="transfer")
+        self.assertEqual(self.report()["status"], "possible_duplicate_plan")
+
+    def test_different_day_label_amount_or_direction_remains_distinct(self):
+        self.plan("A", -1000)
+        self.plan("A", -1000, 3)
+        self.plan("B", -1000)
+        self.plan("A", -1100)
+        self.plan("A", 1000, kind="refund")
+        self.assertEqual(self.report()["v7"]["month_end_cents"], 340000 - 46500 - 4100 + 1000)
+
+    def test_only_active_in_scope_plans_can_block(self):
+        self.plan("Fee", -2000)
+        other = self.plan("Fee", -2000)
+        self.db.execute("UPDATE planned_transactions SET status='cancelled' WHERE id=?", (other,))
+        self.db.execute("INSERT INTO planned_transactions(account_id,due_date,label,amount_cents)"
+                        " VALUES(1,'2027-03-01','Later',-1000),(1,'2027-03-01','Later',-1000)")
+        self.assertEqual(self.report()["status"], "available")
+
+    def test_distinct_attestation_counts_both_only_for_one_run(self):
+        a, b = [self.plan("Fee", -2000) for _ in range(2)]
+        r = self.report(distinct_plans=((b, a),))
+        self.assertEqual(r["v7"]["month_end_cents"], 340000 - 46500 - 4000)
+        self.assertEqual(r["assumptions"]["distinct_plans"], [[a, b]])
+        self.assertEqual(self.report()["status"], "possible_duplicate_plan")
+
+    def test_partial_stale_or_repeated_ids_never_authorize_a_group(self):
+        a, b, c = [self.plan("Fee", -2000) for _ in range(3)]
+        for group in ((a, b), (a, a, b, c), (a, b, c, 99), (a,), (True, b, c)):
+            with self.subTest(group=group):
+                self.assertEqual(self.report(distinct_plans=(group,))["status"],
+                                 "invalid_distinct_plans")
+        self.assertEqual(self.report(distinct_plans=((a, b, c),))["status"], "available")
+
+    def test_distinct_attestation_does_not_override_other_checks(self):
+        a, b = [self.plan("Fee", -2000) for _ in range(2)]
+        c, d = [self.plan("Other", -3000) for _ in range(2)]
+        self.assertEqual(self.report(distinct_plans=((a, b),))["review_ids"],
+                         [f"planned:{c}", f"planned:{d}"])
+        self.assertEqual(self.report(distinct_plans=((a, b), (c, d)))["status"], "available")
+        self.recurring("Fee", -2000, 2)
+        self.assertEqual(self.report(distinct_plans=((a, b), (c, d)))["status"],
+                         "overlapping_sources")
+
+    def test_duplicate_cli_redaction_and_explicit_confirmation(self):
+        a, b = [self.plan("Sensitive", -2000) for _ in range(2)]
+        self.db.commit()
+        args = ["--db", str(self.path), "--account-id", "1", "--as-of", "2027-01-01",
+                "--daily-cents", "1500", "--covered-until", "2027-01-31", "--reconciled"]
+        with redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(main(args), 1)
+        self.assertEqual(json.loads(output.getvalue()), {"status": "possible_duplicate_plan"})
+        with redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(main(args + ["--distinct-plans", str(a), str(b)]), 0)
+        self.assertEqual(json.loads(output.getvalue()),
+                         {"status": "available", "comparison": "same_account_and_horizon"})
+
     def test_connection_enforces_both_read_only_guards(self):
         connect = sqlite3.connect
         calls = []

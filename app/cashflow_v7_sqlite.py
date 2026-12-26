@@ -173,7 +173,26 @@ def _posted(conn, account_id, today, items, linked, labels):
     return posted
 
 
-def _snapshot(conn, *, account_id, as_of, daily_cents, reconciled, covered_until):
+def _check_planned_duplicates(items, distinct_plans):
+    """Review identical cash flows even when the category or database ID differs."""
+    groups = {}
+    for event, label in items:
+        key = (event.account_id, event.on, event.amount_cents, normalize(label))
+        groups.setdefault(key, []).append(event.source_id)
+    # _plans returns planned:<id> in ascending row ID order.
+    pending = {tuple(ids): None for ids in groups.values() if len(ids) > 1}
+    for group in distinct_plans:
+        if not isinstance(group, (list, tuple)) or any(type(i) is not int for i in group):
+            raise ReviewRequired("invalid_distinct_plans")
+        ids = tuple(f"planned:{i}" for i in sorted(group))
+        if ids not in pending:
+            raise ReviewRequired("invalid_distinct_plans")
+        del pending[ids]
+    if pending:
+        raise ReviewRequired("possible_duplicate_plan", *next(iter(pending)))
+
+
+def _snapshot(conn, *, account_id, as_of, daily_cents, reconciled, covered_until, distinct_plans):
     accounts = conn.execute("""
         SELECT id,current_balance_cents,balance_as_of,currency FROM accounts
         WHERE is_active=1 AND include_in_safe_to_spend=1
@@ -200,6 +219,7 @@ def _snapshot(conn, *, account_id, as_of, daily_cents, reconciled, covered_until
     reserve, cycles = _cycle(conn, account_id, as_of, end)
     items = [(e, label) for e, label in plans if e.on <= end and
              (e.amount_cents < 0 or e.on >= as_of)]
+    _check_planned_duplicates(items, distinct_plans)
     for event, label in recurring + cycles:
         if event.on > end or (event.amount_cents > 0 and event.on < as_of):
             continue
@@ -299,7 +319,8 @@ def _compare(conn, snapshot):
 
 
 def compare_database(path: Path, *, account_id: int, as_of: date, daily_cents: int,
-                     reconciled: bool = False, covered_until: date | None = None) -> dict:
+                     reconciled: bool = False, covered_until: date | None = None,
+                     distinct_plans: tuple[tuple[int, ...], ...] = ()) -> dict:
     """Compare one consistent read of an existing SQLite file, with explicit evidence."""
     uri = path.resolve(strict=True).as_uri() + "?mode=ro"
     with closing(sqlite3.connect(uri, uri=True, timeout=2)) as conn:
@@ -309,8 +330,11 @@ def compare_database(path: Path, *, account_id: int, as_of: date, daily_cents: i
         try:
             snapshot = _snapshot(conn, account_id=account_id, as_of=as_of,
                                  daily_cents=daily_cents, reconciled=reconciled,
-                                 covered_until=covered_until)
-            return _compare(conn, snapshot)
+                                 covered_until=covered_until, distinct_plans=distinct_plans)
+            report = _compare(conn, snapshot)
+            if distinct_plans:
+                report["assumptions"]["distinct_plans"] = [sorted(g) for g in distinct_plans]
+            return report
         except ReviewRequired as exc:
             return {"status": exc.args[0], "review_ids": list(exc.args[1:])}
         except (ValueError, TypeError, IndexError, OverflowError, AttributeError):

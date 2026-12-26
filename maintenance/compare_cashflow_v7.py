@@ -18,6 +18,9 @@ def main(argv=None):
                         help="Last day with a complete verified schedule (inclusive)")
     parser.add_argument("--reconciled", action="store_true",
                         help="Attest that the balance already includes all booked movements")
+    parser.add_argument("--distinct-plans", action="append", nargs="+", type=int, default=[],
+                        metavar="ID", help="Attest one entire group of separate legitimate plans "
+                        "for this run only. Repeat for each verified group.")
     parser.add_argument("--details", action="store_true",
                         help="Include local amounts, dates and row IDs in stdout")
     args = parser.parse_args(argv)
@@ -28,6 +31,7 @@ def main(argv=None):
             args.db, account_id=args.account_id, as_of=args.as_of,
             daily_cents=args.daily_cents, covered_until=args.covered_until,
             reconciled=args.reconciled,
+            distinct_plans=tuple(tuple(group) for group in args.distinct_plans),
         )
     except (OSError, sqlite3.Error):
         report = {"status": "cannot_open_read_only"}

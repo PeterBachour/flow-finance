@@ -158,6 +158,30 @@ Si deux lignes semblent représenter la même charge sans preuve suffisante,
 sans montant disponible. Le rapprochement heuristique ne constitue pas une
 preuve de paiement. La lecture ne corrige jamais une écriture.
 
+### Échéances planifiées en double
+
+Deux identifiants différents peuvent provenir d'une double saisie. Dans
+le périmètre de la projection, la V7 groupe les échéances encore dues
+par compte, date d'origine, montant signé et libellé normalisé (casse et
+espaces). Une différence de catégorie ne suffit pas à les distinguer.
+Les dates proches et les montants voisins ne sont pas assimilés.
+
+1. Le statut `possible_duplicate_plan` suspend le comparatif et les montants.
+   Avec `--details`, `review_ids` indique le premier groupe à contrôler
+   localement, par exemple `["planned:12", "planned:13"]`.
+2. Si les deux paiements ont chacun un justificatif distinct, ajouter
+   `--distinct-plans 12 13` à la commande sur la même copie vérifiée.
+   Les deux lignes sont alors comptées. Répéter l'option pour chaque
+   groupe confirmé. Le rapport détaillé conserve ces décisions dans
+   `assumptions.distinct_plans` pour cette exécution uniquement.
+3. Si une ligne est une copie ou si un doute persiste, laisser le calcul
+   bloqué. Aucune ligne n'est fusionnée ou supprimée. Le contrôle
+   `invalid_distinct_plans` rejette une liste partielle, inconnue ou répétée.
+
+La confirmation ne neutralise ni les contrôles de rapprochement, ni ceux
+des récurrences. Elle ne modifie ni la base ni le comportement de la V6.
+Une même erreur dans les deux moteurs peut laisser leur écart inchangé.
+
 ### Limites avant intégration à l'accueil
 
 Le calcul dépend de la qualité des catégories et des liens de rapprochement.
