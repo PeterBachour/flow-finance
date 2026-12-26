@@ -91,9 +91,19 @@ function extras() {
 }
 function upcoming(){
   const due=pending().filter(e=>e[4]<0);
+  const rest=due.slice(5);
+  const more=rest.length?`<details><summary>
+    <span>${rest.length===1?'1 autre sortie':rest.length+' autres sorties'}</span>
+    <strong>${money(total(rest))}</strong>${icon('right',16)}
+    </summary>${rows(rest)}</details>`:'';
   return `<section class="card upcoming"><div class="paneltitle"><h2>Prochaines sorties</h2>
   <a href="#mouvements" data-action="all">Tout voir ${icon('arrow',15)}</a></div>
-  ${rows(due.slice(0,5))}<div class="foot"><span>À payer en janvier</span><strong>${money(-total(due)||0)}</strong></div></section>`;
+  ${rows(due.slice(0,5))}${more}
+  <div class="foot"><span>${state.quality==='gap'?'Sorties connues':'À payer en janvier'}</span><strong>${money(-total(due)||0)}</strong></div></section>`;
+}
+function reading(day){
+  const before=view.before[day-1], close=view.curve[day-1];
+  return jan(day)+' · '+(close!==before?'Avant crédit '+money(before)+' · ':'')+'Clôture '+money(close);
 }
 function chart(){
   const W=600, H=172, vals=[...view.curve,...view.before,0,view.reserve],
@@ -116,7 +126,7 @@ function chart(){
         <path d="${d}" stroke="#5949db" stroke-width="2.6" vector-effect="non-scaling-stroke" fill="none" stroke-linejoin="round" stroke-linecap="round"/>
       </svg>
       <span class="dot" style="left:${lx/6}%;top:${ly/H*100}%"></span>
-      <input type="range" min="1" max="31" value="${view.lowDay}" aria-label="Consulter le solde par jour" aria-valuetext="${jan(view.lowDay)} · ${money(view.curve[view.lowDay-1])}"/>
+      <input type="range" min="1" max="31" value="${view.lowDay}" aria-label="Consulter le solde par jour" aria-valuetext="${reading(view.lowDay)}"/>
     </div>
     <div class="axis">${[1,8,15,22,31].map(n=>'<span>'+jan(n)+'</span>').join('')}</div>
     <div id="reading"><span class="dash"></span>Réserve de ${money(view.reserve)}<span class="separator">·</span> Glisse sur la courbe</div>
@@ -178,8 +188,11 @@ function show(label,body) {
   ${body}<div id="error" role="alert"></div>`;
   if(!sheet.open)sheet.showModal();
   const field=sheet.querySelector('input,select');
-  (field||sheet.querySelector('button')).focus({preventScroll:true});
-  if(field?.select)field.select();
+  // Keep the presets visible on touch devices until the user asks for the keyboard.
+  const touch=typeof matchMedia==='function'&&matchMedia('(pointer:coarse)').matches;
+  const target=(!touch&&field)||sheet.querySelector('button');
+  target.focus({preventScroll:true});
+  if(target===field&&field?.select)field.select();
   sheet.scrollTop=0;
 }
 sheet.addEventListener('close',()=>{
@@ -224,8 +237,12 @@ function impact(){
   const target=$('#impact');
   if(v===null||v<=0){target.textContent='Saisis un montant positif avec deux décimales au maximum.';return;}
   const slack=view.margin-v;
-  target.innerHTML=`<div class="result ${slack<0?'short':''}">${slack<0?'Manque sans revenu futur':'Marge hors revenus futurs'}<strong>${money(Math.abs(slack))}</strong></div>
-  ${line('Sans revenu futur',money(view.without-v))+line('Fin de mois estimée',money(view.closing-v))+line('Point bas estimé',money(view.low-v),view.low<v?'negative':'')}`;
+  const firstNegative=view.before.findIndex(balance=>balance<v);
+  const warning=firstNegative<0?'':line('Premier découvert après achat',jan(firstNegative+1),'negative');
+  target.innerHTML=`<div class="result ${slack<0?'short':''}">${slack<0?'Manque pour protéger la réserve':'Marge après achat'}<strong>${money(Math.abs(slack))}</strong>
+    Réserve de ${money(view.reserve)} · Hors revenus futurs</div>
+  ${line('Fin janvier sans revenu futur',money(view.without-v))+line('Fin janvier estimée',money(view.closing-v))}
+  ${line('Point bas le '+jan(view.lowDay),money(view.low-v),view.low<v?'negative':'')+warning}`;
 }
 function editBalance(){
   const choices=cases?`<label class="field">Solde initial fictif<select name="opening">
@@ -309,7 +326,7 @@ document.addEventListener('click',e=>{
     case 'normal':case 'riskcase':case 'stale':case 'gapcase':
       tab='upcoming';
       update({...fresh(),opening:a==='riskcase'?260000:340000,
-        quality:a==='stale'?'stale':a==='gapcase'?'gap':'ready'},'Scénario chargé');break;
+        quality:a==='stale'?'stale':a==='gapcase'?'gap':'ready'},'');break;
     case 'add':addExpense();break;
     case 'balance':editBalance();break;
     case 'simulate':simulate();break;
@@ -327,8 +344,8 @@ document.addEventListener('click',e=>{
 document.addEventListener('input',e=>{
   if(e.target.closest('#simulation'))impact();
   if(e.target.type==='range'&&!isBlocked()){
-    const day=Number(e.target.value), v=view.curve[day-1],before=view.before[day-1];
-    const label=jan(day)+' · '+(v!==before?'Avant crédit '+money(before)+' · ':'')+'Clôture '+money(v);
+    const day=Number(e.target.value), v=view.curve[day-1];
+    const label=reading(day);
     e.target.setAttribute('aria-valuetext',label);
     $('#reading').textContent=label;
     const dot=$('.dot'),max=Math.max(...view.curve,...view.before,0,view.reserve),min=Math.min(...view.curve,...view.before,0);

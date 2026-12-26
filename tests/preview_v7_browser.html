@@ -1,0 +1,111 @@
+<!doctype html>
+<html lang="fr">
+<meta charset="utf-8">
+<title>Recette responsive de Flow V7</title>
+<style>
+body{margin:0;background:#e3e5ee;font:14px system-ui}
+header{display:flex;flex-wrap:wrap;align-items:center;gap:10px;padding:8px 10px}
+button,a{background:#fff;color:#203060;border:none;border-radius:6px;cursor:pointer;padding:7px}
+iframe{flex:none;border:none;background:white;display:block}
+article{display:flex;align-items:flex-start;gap:14px}
+pre{white-space:pre-wrap;min-width:210px}
+</style>
+<header><a href="Flow_V7_Demo.html">Ouvrir Flow</a>
+<button id="run">Tester tous les formats</button></header>
+<article><iframe title="Flow" src="Flow_V7_Demo.html" width="375" height="812"></iframe><pre role="status">Prêt.</pre></article>
+<script>
+const framesToTest=[[375,667],[393,852],[430,932],[768,1024],[1280,900],[320,568],[861,780]];
+const frame=document.querySelector('iframe'), log=document.querySelector('pre');
+const doc=()=>frame.contentDocument, q=s=>doc().querySelector(s);
+const pause=()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+function resize([width,height]){frame.width=width;frame.height=height}
+for(const size of framesToTest){
+ const b=document.createElement('button');b.textContent=size.join(' × ');
+ b.onclick=()=>resize(size);document.querySelector('header').append(b);
+}
+const click=a=>{
+ const el=q((q('dialog[open]')?'dialog[open] ':'')+'[data-action="'+a+'"]');
+ if(!el||!el.getBoundingClientRect().width)throw Error('Action inaccessible '+a);
+ el.click();
+};
+const text=s=>q(s)?.textContent.replace(/\s/g,' ');
+const checks=new Set();
+let count=0;
+function inspect(name){
+ count++;
+ const width=doc().documentElement.clientWidth;
+ const problem=m=>checks.add(frame.width+' '+m);
+ if(doc().documentElement.scrollWidth>width)problem(name+' débordement');
+ const scope=q('dialog[open]')||doc().body;
+ if(scope.scrollWidth>scope.clientWidth+1)problem(name+' zone trop large');
+ for(const el of scope.querySelectorAll('button,a,summary,input,select,.stats strong,.big,.line strong,.money,.actions,.heading,.account,.row')){
+  const r=el.getBoundingClientRect();
+  if(!r.width||!r.height)continue;
+  if(r.right>width+.6||r.left<-.6||el.scrollWidth>el.clientWidth+1)problem(name+' dépassement '+(el.dataset.action||el.className||el.tagName));
+  if(el.matches('a,button,summary,input,select')&&Math.min(r.width,r.height)<43.9)problem('cible <44 '+(el.dataset.action||el.className||el.tagName));
+ }
+ if(!q('dialog[open]')&&frame.contentWindow.getComputedStyle(q('nav')).position==='fixed'){
+  const n=q('nav').getBoundingClientRect();
+  for(const s of ['.actions','.heading','.hero-label']){
+   const rect=q(s)?.getBoundingClientRect();
+   if(rect&&rect.bottom>n.top)problem(name+' caché '+s);
+  }
+  for(const a of doc().querySelectorAll('nav a,nav button')){
+   const r=a.getBoundingClientRect();
+   if(doc().elementFromPoint(r.x+r.width/2,r.y+r.height/2)?.closest('button,a')!==a)problem('navigation masquée '+a.textContent);
+  }
+ }
+}
+async function go(screen){
+ q('nav a[href="#'+screen+'"]').click();
+ await pause();
+ if(q('nav [aria-current]')?.hash!=='#'+screen)throw Error(screen);
+}
+function expect(s,match){
+ if(!text(s)?.includes(match))throw Error(s+' attendu '+match+' obtenu '+text(s));
+}
+async function run(){
+ const button=document.querySelector('#run');button.disabled=true;
+ checks.clear();count=0;log.textContent='Mesures en cours…';
+ try{
+  if(q('dialog[open]'))click('close');
+  for(const size of framesToTest){
+   resize(size);await pause();
+   if(frame.contentWindow.innerWidth!==size[0]||frame.contentWindow.innerHeight!==size[1])throw Error('Dimensions de test incorrectes');
+   await go('accueil');click('samples');click('normal');
+   inspect('Accueil');expect('#cap','295 €');
+   expect('.upcoming summary','2 autres sorties');expect('.upcoming summary','−150 €');
+   q('.upcoming summary').click();inspect('Échéances dépliées');
+   const seen=[...doc().querySelectorAll('.upcoming .row .money')].filter(el=>el.offsetWidth);
+   const sum=seen.reduce((acc,el)=>acc+Number(el.textContent.replace(/[^0-9]/g,'')),0);
+   if(seen.length!==7||sum!==2340)throw Error('Total des sorties');
+   q('.upcoming summary').click();
+   click('breakdown');inspect('Détail');expect('dialog','760 €');
+   click('simulate');click('pick-400');inspect('Achat');expect('#impact','105 €');expect('#impact','Réserve de 300 €');
+   const amount=q('#simulation input');
+   amount.value='640,00';amount.dispatchEvent(new Event('input',{bubbles:true}));
+   if(text('#impact').includes('Premier découvert'))throw Error('Fausse alerte à zéro');
+   amount.value='640,01';amount.dispatchEvent(new Event('input',{bubbles:true}));
+   expect('#impact','Premier découvert après achat');expect('#impact .negative:last-child','28 janv.');inspect('Achat et découvert');
+   click('close');expect('#cap','295 €');
+   click('balance');inspect('Solde');click('close');
+   click('add');inspect('Ajout');q('#expense').requestSubmit();expect('#cap','295 €');
+   await go('mouvements');inspect('Mouvements');click('item-joint');inspect('Virement');click('toggle-joint');
+   click('past');inspect('Passés');expect('.narrow','Compte commun');
+   await go('prevoir');inspect('Prévoir');
+   await go('comptes');inspect('Comptes');expect('.account','2 190 €');
+   await go('accueil');expect('#cap','295 €');expect('summary','1 autre sortie');
+   click('samples');inspect('Scénarios');click('riskcase');inspect('Risque');
+   expect('.risk','21 janv.');click('risk');inspect('Alerte');click('close');
+   click('samples');click('stale');inspect('Périmé');if(q('#cap')) throw Error('plafond non bloqué');
+   click('balance');q('#balance').requestSubmit();expect('#cap','295 €');
+   click('samples');click('gapcase');inspect('Incomplet');if(q('#cap'))throw Error('calendrier non bloqué');
+   click('gap');inspect('Confirmation calendrier');click('complete');expect('#cap','295 €');log.textContent=size[0]+' px vérifiés…';
+  }
+  log.textContent=count+' états mesurés. '+checks.size+' alertes.\n'+[...checks].join('\n');
+ }catch(e){log.textContent=frame.width+' px, après '+count+' mesures : '+e.message;}
+ finally{resize(framesToTest[0]);button.disabled=false}
+}
+document.querySelector('#run').onclick=run;
+</script>
+</html>

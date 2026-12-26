@@ -56,9 +56,40 @@ node tests/preview_v7_ui.cjs /tmp/Flow_V7_Demo.html
 
 Le test Python contrôle l'API et reconstruit les soldes des 31 jours des
 2 048 combinaisons du fichier autonome. Deux autres états bloquent le calcul.
-Le test Node exécute le script embarqué avec un DOM simulé. Il reste à
-contrôler le rendu à 375, 393, 430, 768 et 1280 px, la navigation au doigt,
-le clavier et les dialogues dans Safari sur iPhone.
+Le test Node exécute le script embarqué avec un DOM simulé.
+
+### Recette dans un navigateur
+
+Depuis la racine du dépôt, servir uniquement la démo et la page de test.
+
+```sh
+preview_dir=$(mktemp -d) &&
+python3 -m app.preview_v7 > "$preview_dir/Flow_V7_Demo.html" &&
+cp tests/preview_v7_browser.html "$preview_dir/index.html" &&
+python3 -m http.server 8012 --bind 127.0.0.1 --directory "$preview_dir"
+```
+
+Ouvrir `http://127.0.0.1:8012/` et choisir **Tester tous les formats**.
+La recette contrôle les dimensions effectives, les débordements horizontaux,
+les cibles interactives de 44 px, le menu bas et les actions principales.
+Les 18 états incluent les quatre vues, les échéances dépliées, les dialogues
+et les deux blocages. Le résultat attendu est de 126 états sans alerte.
+
+Contrôles spécifiques sur le mois fictif réinitialisé.
+
+- L'accueil détaille 2 190 € sur cinq lignes puis 150 € sur deux lignes
+  dépliables. Les sept lignes doivent expliquer les 2 340 € de sorties.
+- Le lecteur de la courbe annonce le 28 janvier les soldes avant crédit
+  (640 €) et en clôture (3 840 €). Le solde au 31 janvier est de 3 795 €.
+- Pour 400 €, le solde de fin de mois sans revenu futur vaut 195 €.
+  Il manque donc 105 € pour protéger les 300 € de réserve.
+- Avec le salaire attendu le 28, un achat de 640 € amène le minimum à
+  zéro. À 640,01 €, le premier découvert survient le 28 janvier.
+
+Recette exécutée dans Chrome aux formats 320 × 568, 375 × 667, 393 × 852,
+430 × 932, 768 × 1 024, 861 × 780 et 1 280 × 900. Ces mesures en pixels CSS
+ne valident ni Safari sur appareil physique, ni le clavier tactile, ni
+VoiceOver, ni le temps de compréhension par une personne.
 
 ## Limites de cette étape
 
