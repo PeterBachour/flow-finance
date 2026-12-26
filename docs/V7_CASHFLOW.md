@@ -223,6 +223,34 @@ sur les montants et la détection de certains commerçants peuvent changer.
 Les objectifs purement comptables sans flux et la prédiction de salaire
 par fiches de paie sont hors périmètre de cet horizon explicite.
 
+### Étape 5 — Contrôle des écarts sur la simulation
+
+Le rapport conserve `bridge` pour la clôture. La valeur `daily_balances=checked`
+indique que chaque clôture quotidienne a été recalculée à partir des flux des
+deux modèles. Les soldes avant crédits de la V7, les deux minima et la
+décomposition du disponible ont également été vérifiés au centime. Un
+désaccord interrompt la comparaison. Les règles de sélection des opérations
+et les données d'entrée restent celles des deux moteurs.
+
+Le champ `drivers` affiche uniquement les effets non nuls, sans date, libellé,
+montant, sens de variation ni identifiant.
+
+| Indicateur | Effets possibles |
+| --- | --- |
+| `remaining` | `planned_and_cycle` pour les échéances et engagements de cycle, `recurring` pour les récurrences, `reserves` pour la protection, `zero_floor` pour le minimum de zéro appliqué par la V6. |
+| `low` | `scheduled_flows` pour les flux datés, `living` pour la vie courante, `intraday` pour le passage des débits avant les crédits. |
+| `month_end_debits` | `planned`, `recurring` et `cycle` pour les écarts nets de débits du mois, selon leur origine. |
+
+Pour le minimum, le calcul remplace successivement les flux, le budget
+quotidien puis l'ordre intrajournalier. L'attribution dépend de cet ordre.
+Des écarts peuvent se compenser. Un virement dû en janvier peut réduire le
+disponible sur 30 jours dès décembre sans changer la clôture de décembre.
+
+**Limite de la simulation.** Les montants fictifs sont affectés dans l'ordre
+de lecture. Une réserve peut alors dépasser le solde fictif et produire
+`zero_floor` même si le solde d'origine dépasse la réserve. Aucune conclusion
+sur la solvabilité, le sens ou le montant réel des écarts ne découle de cet essai.
+
 ### Diagnostic des récurrences avant toute saisie
 
 Ajouter `--check-recurrences` à la commande de simulation locale, sans

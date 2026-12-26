@@ -241,6 +241,9 @@ def _simulate(db, today):
     if report["comparison"] != "same_account_and_horizon":
         raise ReviewRequired(report["comparison"])
     return {"status": "compared", "bridge": "balanced",
+            "daily_balances": "checked",
+            "drivers": {metric: sorted(k for k, v in effects.items() if v)
+                        for metric, effects in report["delta_checks_cents"].items()},
             "differences": [k for k, v in report["v7_minus_v6_cents"].items() if v],
             "components": [k for k, v in report["month_end_bridge_cents"].items() if v]}
 

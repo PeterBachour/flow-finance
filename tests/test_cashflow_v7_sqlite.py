@@ -9,6 +9,7 @@ from datetime import date
 from pathlib import Path
 from unittest.mock import patch
 
+from app import cashflow_v7_sqlite as reader
 from app.cashflow_v7_sqlite import compare_database
 from app.db import SCHEMA, _migrate_columns
 from app.v2_migrations import ensure_v2_schema
@@ -598,6 +599,81 @@ class SQLiteCashflowTests(unittest.TestCase):
         self.assertEqual(r["sources"][0]["on"], "2028-02-29")
         self.assertEqual(r["v7"]["month_end_cents"], 340000 - 29 * 1500 - 6100)
 
+    def test_december_close_excludes_january_transfer_but_remaining_reserves_it(self):
+        self.db.execute("UPDATE accounts SET current_balance_cents=120000,balance_as_of='2026-12-26'")
+        self.recurring("Transfer", -40000, 1, anchor="2027-01-01", kind="transfer")
+        self.db.executescript("""
+            INSERT INTO planned_transactions(account_id,due_date,label,amount_cents,kind) VALUES
+            (1,'2026-12-10','Outstanding',-6000,'commitment'),
+            (1,'2026-12-29','Income',100000,'salary');
+        """)
+        result = self.report(as_of=date(2026, 12, 26), covered_until=date(2027, 1, 24))
+        self.assertEqual(result["v7"]["remaining_cents"], 44000)
+        self.assertEqual(result["v7"]["month_end_cents"], 205000)
+        self.assertEqual(result["v7"]["low_cents"], 108000)
+        self.assertEqual(result["v7_minus_v6_cents"], {
+            "remaining_before_living_vs_clamped_total": -46000, "low": -12000, "month_end": -15000})
+        checks = result["delta_checks_cents"]
+        self.assertEqual(checks["remaining"], {"recurring": -40000, "planned_and_cycle": -6000,
+                                                "reserves": 0, "zero_floor": 0})
+        self.assertEqual(checks["low"], {"scheduled_flows": -6000, "living": -4500, "intraday": -1500})
+        self.assertEqual(checks["month_end_debits"], {"planned": -6000})
+        self.assertEqual(result["month_end_bridge_cents"], {"credits": 0, "debits": -6000, "living": -9000})
+        self.db.execute("DELETE FROM recurring_transactions")
+        without = self.report(as_of=date(2026, 12, 26), covered_until=date(2027, 1, 24))
+        self.assertEqual(without["v7"]["month_end_cents"], result["v7"]["month_end_cents"])
+        self.assertEqual(without["v7"]["remaining_cents"], 84000)
+
+    def test_negative_remaining_distinguishes_legacy_zero_floor(self):
+        self.db.execute("UPDATE accounts SET current_balance_cents=20000")
+        result = self.report()
+        self.assertEqual(result["delta_checks_cents"]["remaining"]["zero_floor"], -10000)
+        self.assertEqual(result["v6"]["total_cents"], 0)
+        self.assertEqual(result["v7"]["remaining_cents"], -10000)
+
+    def test_last_day_cycle_is_due_this_month_only_in_new_calendar(self):
+        self.db.execute("UPDATE accounts SET balance_as_of='2027-01-31'")
+        self.db.execute("INSERT INTO cycle_reserves(cycle_month,label,amount_cents,kind) "
+                        "VALUES('2027-01','Fee',1500,'planned_commitment')")
+        result = self.report(as_of=date(2027, 1, 31), covered_until=date(2027, 3, 1))
+        self.assertEqual(result["delta_checks_cents"]["month_end_debits"], {"cycle": -1500})
+
+    def test_replay_diagnoses_drivers_without_financial_details(self):
+        self.recurring("Private service", -15321, day=1)
+        # Isolate the recurrence from the ordering of synthetic amount aliases.
+        self.db.execute("UPDATE settings SET value='0' WHERE key='safety_reserve_cents'")
+        report = replay.replay(self.offline_backup(), date(2027, 1, 1))
+        self.assertEqual(report["daily_balances"], "checked")
+        self.assertEqual(report["drivers"]["month_end_debits"], ["recurring"])
+        self.assertEqual(report["drivers"]["remaining"], ["recurring"])
+        self.assertNotRegex(json.dumps(report), "Private|[0-9]")
+
+    def test_synthetic_amount_order_can_create_a_floor_effect(self):
+        self.assertEqual(self.report()["delta_checks_cents"]["remaining"]["zero_floor"], 0)
+        synthetic = replay.replay(self.offline_backup(), date(2027, 1, 1))
+        self.assertIn("zero_floor", synthetic["drivers"]["remaining"])
+
+    def test_corrupted_legacy_totals_and_mid_month_balance_block(self):
+        original = reader.build_v6_daily_trajectory
+        for field, status in [("remaining", "unexplained_remaining_delta"),
+                              ("low", "unexplained_low_delta"),
+                              ("middle", "unexplained_daily_balance"),
+                              ("date", "inconsistent_horizon")]:
+            def faulty(*args, **kwargs):
+                result = original(*args, **kwargs)
+                legacy = result["scenarios"]["realistic"]
+                if field == "remaining":
+                    result["safe_to_spend"]["total_cents"] += 1
+                elif field == "low":
+                    legacy["low_point"]["balance_cents"] -= 1
+                elif field == "middle":
+                    legacy["timeline"][10]["balance_cents"] += 1
+                else:
+                    legacy["timeline"][10]["date"] = legacy["timeline"][9]["date"]
+                return result
+            with self.subTest(field=field), patch.object(reader, "build_v6_daily_trajectory", faulty):
+                self.assertEqual(self.report(), {"status": status, "review_ids": []})
+
     def test_in_day_overdraft(self):
         self.db.execute("UPDATE accounts SET current_balance_cents=10000")
         self.plan("Charge", -16000, 10)
@@ -606,6 +682,8 @@ class SQLiteCashflowTests(unittest.TestCase):
         self.assertEqual(r["v7"]["low_cents"], -6000)
         self.assertEqual(r["v7"]["first_overdraft"], "2027-01-10")
         self.assertEqual(r["v7_minus_v6_cents"]["low"], -16000)
+        self.assertEqual(r["delta_checks_cents"]["low"], {
+            "scheduled_flows": 0, "living": 0, "intraday": -16000})
         self.assertEqual(r["v7_minus_v6_cents"]["month_end"], 0)
 
     def test_bridge_distinguishes_today_and_overdue_items(self):

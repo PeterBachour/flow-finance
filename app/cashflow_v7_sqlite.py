@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import calendar
 import sqlite3
-from collections import Counter
+from collections import Counter, defaultdict
 from contextlib import closing
 from dataclasses import replace
 from datetime import date, timedelta
@@ -14,7 +14,7 @@ from .commitment_engine import _status_for
 from .financial_engine_v2 import VALID_RECURRING_STATUSES, _same_commitment
 from .forecast import PlannedEvent, STRUCTURING_INCOME_KINDS
 from .forecast_v6 import build_v6_daily_trajectory
-from .safe_to_spend import _recurring_dates, _table_exists
+from .safe_to_spend import _recurring_dates, _table_exists, calculate_safe_to_spend
 from .spending_classification import classify_outflow, normalize
 
 
@@ -245,6 +245,92 @@ def _closing_bridge(projection, legacy_days):
     }
 
 
+def _check_deltas(conn, snapshot, projection, old, bridge):
+    """Rebuild cash paths from the event lists, independently of daily totals."""
+    today, opening = snapshot.as_of, snapshot.balance_cents
+    days = projection.days
+    end = days[-1].on
+    legacy = old["scenarios"]["realistic"]
+    timeline = legacy["timeline"]
+    if (len(timeline) != len(days) or legacy["opening_balance_cents"] != opening
+            or len(days) != (end - today).days + 1):
+        raise ReviewRequired("inconsistent_horizon")
+
+    debits = Counter()
+    month_debits = Counter()
+    flows = defaultdict(list)
+    spent = 0
+    for event in snapshot.occurrences:
+        if event.state == "posted" and event.kind == "variable" and event.on == today:
+            spent -= event.amount_cents
+        if event.state != "planned" or event.on > end:
+            continue
+        if event.on < today and event.amount_cents > 0:
+            continue
+        due = max(today, event.on)
+        flows[due].append(event.amount_cents)
+        if event.amount_cents < 0:
+            source = event.source_id.split(":")[0]
+            if source not in {"cycle", "recurring", "planned"}:
+                raise ReviewRequired("unknown_debit_source")
+            bucket = "recurring" if source == "recurring" else "planned_and_cycle"
+            debits[bucket] -= event.amount_cents
+            if (due.year, due.month) == (today.year, today.month):
+                month_debits[source] += event.amount_cents
+
+    base = calculate_safe_to_spend(conn, as_of=today, stale_reference_date=today,
+                                   horizon_days=len(days) - 1)
+    protection = base.safety_reserve_cents + base.goal_contributions_cents
+    raw = opening - base.planned_commitments_cents - base.recurring_commitments_cents - protection
+    remaining = {
+        "planned_and_cycle": base.planned_commitments_cents - debits["planned_and_cycle"],
+        "recurring": base.recurring_commitments_cents - debits["recurring"],
+        "reserves": protection - snapshot.reserve_cents,
+        "zero_floor": min(raw, 0),
+    }
+    total = old["safe_to_spend"]["total_cents"]
+    if max(raw, 0) != total or sum(remaining.values()) != projection.remaining_cents - total:
+        raise ReviewRequired("unexplained_remaining_delta")
+
+    # Change one rule at a time: calendar, living budget, then intraday order.
+    original = calendar_only = current = opening
+    original_low = calendar_low = close_low = intraday_low = opening
+    for i, (day, prior) in enumerate(zip(days, timeline)):
+        on = today + timedelta(days=i)
+        if day.on != on or prior["date"] != on.isoformat():
+            raise ReviewRequired("inconsistent_horizon")
+        for event in prior["events"]:
+            if event["amount_cents"] < 0 and (on.year, on.month) == (today.year, today.month):
+                source = event["source"]
+                if source not in {"planned", "recurring", "cycle_reserve"}:
+                    raise ReviewRequired("unknown_debit_source")
+                month_debits["cycle" if source == "cycle_reserve" else source] -= event["amount_cents"]
+        old_cost = legacy["variable_daily_cents"] if i else 0
+        cost = snapshot.daily_cents if i else max(0, snapshot.daily_cents - spent)
+        original += sum(e["amount_cents"] for e in prior["events"]) - old_cost
+        calendar_only += sum(flows[on]) - old_cost
+        before = current + sum(v for v in flows[on] if v < 0) - cost
+        current += sum(flows[on]) - cost
+        if (original != prior["balance_cents"] or current != day.closing_cents
+                or before != day.before_credit_cents):
+            raise ReviewRequired("unexplained_daily_balance")
+        original_low = min(original_low, original)
+        calendar_low = min(calendar_low, calendar_only)
+        close_low = min(close_low, current)
+        intraday_low = min(intraday_low, before)
+
+    if original_low != legacy["low_point"]["balance_cents"] or intraday_low != projection.low_cents:
+        raise ReviewRequired("unexplained_low_delta")
+    if sum(month_debits.values()) != bridge["debits"]:
+        raise ReviewRequired("unexplained_debit_delta")
+    return {
+        "remaining": remaining,
+        "low": {"scheduled_flows": calendar_low - original_low,
+                "living": close_low - calendar_low, "intraday": intraday_low - close_low},
+        "month_end_debits": dict(month_debits),
+    }
+
+
 def _compare(conn, snapshot):
     result = calculate_cashflow(snapshot)
     p = result.projection
@@ -303,6 +389,7 @@ def _compare(conn, snapshot):
     bridge = _closing_bridge(p, legacy_days)
     if sum(bridge.values()) != p.month_end_cents - month_end["balance_cents"]:
         raise ReviewRequired("unexplained_month_end_delta")
+    report["delta_checks_cents"] = _check_deltas(conn, snapshot, p, old, bridge)
     report["month_end_bridge_cents"] = bridge
     report["comparison"] = "same_account_and_horizon"
     report["v6"] = {
