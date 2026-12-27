@@ -58,3 +58,35 @@ jobs:
 
       - name: Smoke-test Docker image
         run: docker run --rm --entrypoint python -e FLOW_DB_PATH=/tmp/flow-smoke.db -e FLOW_UPDATE_ENABLED=0 flow-finance:ci -c 'import app.main; assert app.main.app.title == "Flow Finance"'
+
+      - name: Start Compose and test HTTP before and after container recreation
+        env:
+          FLOW_GIT_COMMIT: ${{ github.sha }}
+          FLOW_ORIGIN: http://127.0.0.1:8010
+          COMPOSE_PROJECT_NAME: flow-ci-${{ github.run_id }}-${{ github.run_attempt }}
+        run: |
+          set -euo pipefail
+          FLOW_PASSWORD=$(openssl rand -hex 32)
+          echo "::add-mask::$FLOW_PASSWORD"
+          export FLOW_PASSWORD
+          compose=(docker compose --env-file "$(mktemp)" -f docker-compose.yml -f .github/compose.ci.yml)
+          cleanup() {
+            if [ "$?" -ne 0 ]; then
+              "${compose[@]}" ps -a || true
+              "${compose[@]}" logs --no-color --tail 100 || true
+            fi
+            "${compose[@]}" down --volumes
+          }
+          trap cleanup EXIT
+          "${compose[@]}" config --format json | python -c '
+          import json, sys
+          service = json.load(sys.stdin)["services"]["flow-finance"]
+          mount, = service["volumes"]
+          assert (mount["type"], mount["source"], mount["target"]) == ("volume", "synthetic", "/data")
+          assert service["environment"]["FLOW_DB_PATH"] == "/data/flow.db"
+          assert service["environment"]["FLOW_UPDATE_ENABLED"] == "0"
+          '
+          "${compose[@]}" up --no-build --wait --wait-timeout 100
+          python -m tests.compose_http --apply
+          "${compose[@]}" up --no-build --force-recreate --wait --wait-timeout 100
+          python -m tests.compose_http

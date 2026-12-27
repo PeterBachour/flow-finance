@@ -1,0 +1,11 @@
+# Merge with docker-compose.yml. A project-scoped volume replaces ./data at /data.
+services:
+  flow-finance:
+    image: flow-finance:ci
+    container_name: ${COMPOSE_PROJECT_NAME:?missing CI project}-app
+    restart: "no"
+    volumes:
+      - synthetic:/data
+
+volumes:
+  synthetic:
