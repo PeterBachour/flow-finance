@@ -39,6 +39,9 @@ def create_app(path: Path, *, demo: bool = False):
     from .v36_migrations import ensure_v36_schema
     from .financial_routes import _ensure_recurring_intelligence_schema
     from .v7_operations import router
+    from .v7_transfers import router as transfer_router
+    from .imports import ensure_import_schema
+    from .transfer_intelligence import ensure_transfer_schema
 
     @asynccontextmanager
     async def lifespan(app):
@@ -46,6 +49,8 @@ def create_app(path: Path, *, demo: bool = False):
         with db.connection() as conn:
             ensure_v2_schema(conn)
             ensure_v36_schema(conn)
+            ensure_import_schema(conn)
+            ensure_transfer_schema(conn)
             _ensure_recurring_intelligence_schema(conn)
             conn.execute("INSERT OR IGNORE INTO settings(key,value) VALUES('safety_reserve_cents','0')")
             if demo:
@@ -57,6 +62,7 @@ def create_app(path: Path, *, demo: bool = False):
 
     app = FastAPI(title="Flow V7 · Laboratoire", lifespan=lifespan)
     app.include_router(router)
+    app.include_router(transfer_router)
 
     @app.get("/v7/")
     def page():

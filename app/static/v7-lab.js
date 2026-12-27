@@ -195,6 +195,40 @@ async function init(){
   });
   $("plan").addEventListener("input",()=>{planKey=undefined;});
   let batch, review;
+  let pairGeneration=0;
+  async function loadPairs(){
+    const generation=++pairGeneration;
+    const list=$("pairs");
+    list.replaceChildren();
+    try{
+      const data=await request("/api/v7/transfer-pairs");
+      if(generation!==pairGeneration)return;
+      $("pairStatus").textContent=data.pairs.length+" paire(s) proposée(s) · "+data.ambiguous_rows+" écriture(s) ambiguë(s) laissée(s) en revue.";
+      for(const pair of data.pairs){
+        const box=document.createElement("fieldset");
+        for(const row of [pair.debit,pair.credit]){
+          const line=document.createElement("p");
+          line.textContent=[row.account,row.booking_date,euros(row.amount_cents),row.label].join(" · ");
+          box.append(line);
+        }
+        const confirm=document.createElement("button");
+        confirm.type="button";
+        confirm.textContent="Confirmer ce virement interne";
+        confirm.onclick=async()=>{
+          confirm.disabled=true;
+          try{
+            await request("/api/v7/transfer-pairs",{revision:pair.revision,confirmed:true});
+            invalidate();
+            $("loadInbox").click();
+            await loadPairs();
+          }catch(err){list.replaceChildren();$("pairStatus").textContent=err.message;}
+        };
+        box.append(confirm);
+        list.append(box);
+      }
+    }catch(err){if(generation!==pairGeneration)return;$("pairStatus").textContent=err.message;}
+  }
+  $("loadPairs").onclick=loadPairs;
   function invalidate(){ $("reconciled").checked=false;$("calendar").checked=false;$("result").textContent="Recalcul requis."; }
   $("importForm").addEventListener("input",()=>{batch=undefined;$("commitImport").disabled=true;});
   protect($("importForm"),$("importResult"),async()=>{

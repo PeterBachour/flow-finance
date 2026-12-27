@@ -184,3 +184,9 @@ Le second vise 300 € et part de zéro. Les compléments proposés sont de
 100 € et 195 €. Il manque 105 € au second compte.
 
 Test du calcul depuis la racine du dépôt avec `node tests/v7_allocation.cjs`.
+
+### Rapprocher les virements sur la copie
+
+Lancer la détection dans le laboratoire. Vérifier les deux comptes, les dates, les libellés et les montants avant de confirmer chaque paire. Deux comptes actifs en euros, des montants opposés au centime, un indice de virement de chaque côté et un écart maximal de trois jours sont nécessaires. Seules les écritures confirmées encore à examiner ou déjà identifiées comme internes sont candidates. Une correspondance multiple dans un sens ou dans l'autre reste en revue.
+
+La confirmation revérifie la proposition sous verrou et relie les écritures sans modifier les soldes. En cas de conflit, relancer la détection. Aucun ordre bancaire. Test isolé avec `python3 -m unittest discover -s tests -p test_v7_transfers.py`.
