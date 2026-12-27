@@ -139,6 +139,8 @@ function initAllocation(project,accounts){
 }
 let expenseKey, planKey;
 async function init(){
+  const sectionIds=["situation","calendrier","actions","controle"];
+  document.querySelectorAll("main>section").forEach((section,index)=>{if(index<sectionIds.length)section.id=sectionIds[index];});
   const accounts=await request("/api/accounts"),categories=await request("/api/categories");
   options($("dashboardAccount"),accounts.filter(a=>a.currency==="EUR"&&a.is_active===1),"id","name");
   options($("calendarAccount"),accounts.filter(a=>a.currency==="EUR"&&a.is_active===1),"id","name");
