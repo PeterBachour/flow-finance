@@ -198,3 +198,11 @@ Dans la revue, charger les 100 premières opérations en attente. Une suggestion
 Le bouton par catégorie remplace la sélection parmi les lignes affichées. Vérifier les lignes, prévisualiser puis confirmer. Aucun classement au chargement. Les décisions automatiques des imports et les anciennes validations sans preuve explicite sont ignorées. La table v7_review_examples associe empreinte d'import, catégorie et nature dans la copie uniquement. Repartir d'une copie neuve efface cet apprentissage.
 
 Tests avec `python3 -m unittest discover -s tests -p test_v7_learning.py`.
+
+### Contrôle des prélèvements mensuels
+
+Sur la copie, sélectionner un compte actif en euros puis contrôler les relevés. Lecture seule, sans impact sur le solde, le calendrier ou le disponible. Le contrôle rétrospectif examine les règles mensuelles actives validées et acceptées, hors virements. Il retient le dernier jour théorique dont la fenêtre de trois jours avant et après est close, en ramenant le 31 au dernier jour du mois si nécessaire. Il ne reconstitue pas la date de début du contrat. Vérifier les contrats récents et les changements de libellé.
+
+Une alerte d'absence exige une couverture de toute la fenêtre par des imports terminés de qualité ok ou verified dont les soldes sont arithmétiquement cohérents. Un import terminé en anomalie sur la fenêtre suspend la conclusion. Deux absences successives invitent à contrôler le contrat. Une différence au-delà de tolerance_cents signale un changement. Les doublons restent à examiner.
+
+Un libellé PRLV, PRELEVEMENT ou PRÉLÈVEMENT sans règle récurrente connue observé une fois par mois sur les trois derniers mois civils complets et couverts, avec six jours d'écart maximum entre les jours du mois, invite à vérifier le planning. La recherche ignore la casse et les espaces superflus. Elle ne rapproche pas les échéances ponctuelles ni les libellés variables. Tests avec `python3 -m unittest discover -s tests -p test_v7_debits.py`.

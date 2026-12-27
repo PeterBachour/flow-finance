@@ -195,6 +195,27 @@ async function init(){
   });
   $("plan").addEventListener("input",()=>{planKey=undefined;});
   let batch, review;
+  options($("debitAccount"),accounts.filter(a=>a.currency==="EUR"&&a.is_active===1),"id","name");
+  let debitVersion=0;
+  $("debitAccount").onchange=()=>{debitVersion++;$("debitReport").replaceChildren();};
+  $("checkDebits").onclick=async()=>{
+    const version=++debitVersion, report=$("debitReport");
+    const messages={incomplete:"Relevés vérifiés incomplets",ambiguous:"Plusieurs correspondances ou règle à vérifier",
+      changed:"Montant différent",missing:"Débit non retrouvé",possibly_stopped:"Deux absences, vérifier si le contrat continue",
+      unplanned:"Trois mois consécutifs sans règle récurrente, vérifier le planning"};
+    report.textContent="Analyse en cours…";
+    try{
+      const data=await request("/api/v7/debit-review?account_id="+Number($("debitAccount").value));
+      if(version!==debitVersion)return;
+      report.textContent=data.monthly_rules+" règle(s) mensuelle(s) retenue(s) · "+data.matched+" concordance(s) · "+data.alerts.length+" point(s) à vérifier";
+      for(const row of data.alerts){
+        const line=document.createElement("p");
+        line.textContent=[messages[row.status],row.label,row.due,row.expected!=null?"prévu "+euros(row.expected):"",
+          row.actual!=null?"observé "+euros(row.actual):""].filter(Boolean).join(" · ");
+        report.append(line);
+      }
+    }catch(error){if(version===debitVersion)report.textContent=error.message;}
+  };
   let pairGeneration=0;
   async function loadPairs(){
     const generation=++pairGeneration;

@@ -335,3 +335,14 @@ def review_suggestions(payload: SuggestionRequest):
                 history[k].add(None)
         return [{"id": i, "category": next(iter(history[k])), "days": len(dates[k])}
                 for i, k in pending if len(dates[k]) >= 2 and len(history[k]) == 1 and None not in history[k]]
+
+
+@router.get("/debit-review")
+def debit_review(account_id: int):
+    from .v7_debits import inspect_debits
+    with connection() as conn:
+        conn.execute("BEGIN")
+        if not conn.execute("SELECT 1 FROM accounts WHERE id=? AND is_active=1 AND currency='EUR'",
+                            (account_id,)).fetchone():
+            raise HTTPException(404, "Compte actif en euros introuvable.")
+        return inspect_debits(conn, account_id, today())
