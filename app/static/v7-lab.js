@@ -39,7 +39,18 @@ function allocateSalary(cap, salary, rows) {
   const total=Math.min(cap,salary)-left;
   return {transfers,total,remaining:cap-total};
 }
-function initAllocation(project){
+function destination(accounts,id,payer,day){
+  const row=accounts.find(a=>a.id===id);
+  if(!row||row.id===payer||row.is_active!==1||row.currency!=="EUR")
+    throw Error("Destination indisponible ou identique au compte payeur.");
+  if(!day||row.balance_as_of!==day||!Number.isSafeInteger(row.current_balance_cents))
+    throw Error("Actualise le solde de cette destination à la date du jour.");
+  return row;
+}
+function parisDay(){
+  return new Intl.DateTimeFormat("sv-SE",{timeZone:"Europe/Paris"}).format(new Date());
+}
+function initAllocation(project,accounts){
   const form=$("allocation"), output=$("allocationResult"), list=$("destinations");
   let generation=0;
   function clear(){
@@ -49,9 +60,34 @@ function initAllocation(project){
   }
   function add(){
     const row=$("destinationTemplate").content.firstElementChild.cloneNode(true);
+    const select=row.querySelector("select"), info=row.querySelector("output");
+    const [name,target,balance,incoming]=row.querySelectorAll("input");
+    options(select,accounts.filter(a=>a.currency==="EUR"&&a.is_active===1&&a.id!==Number($("account").value)),"id","name");
+    let sequence=0;
+    select.onchange=async()=>{
+      const current=++sequence;
+      clear();
+      const linked=!!select.value;
+      row.loaded=null;
+      name.readOnly=balance.readOnly=linked;
+      name.value=balance.value=info.textContent="";
+      incoming.value="0";
+      if(!linked)return;
+      info.textContent="Lecture du solde…";
+      try{
+        const fresh=await request("/api/accounts");
+        if(sequence!==current)return;
+        const a=destination(fresh,Number(select.value),Number($("account").value),parisDay());
+        row.loaded=a;
+        name.value=a.name;
+        balance.value=(a.current_balance_cents/100).toFixed(2).replace(".",",");
+        info.textContent="Solde Flow du "+a.balance_as_of+" · copie de test";
+      }catch(err){if(sequence===current)info.textContent=err.message;}
+    };
     row.querySelector("button").onclick=()=>{row.remove();clear();};
     list.append(row);clear();
   }
+  $("account").addEventListener("change",()=>{list.replaceChildren();add();});
   $("addDestination").onclick=add;
   add();
   document.addEventListener("input",e=>{
@@ -68,13 +104,31 @@ function initAllocation(project){
       if(!$("allocationConfirmed").checked||!$("review").reportValidity())
         throw Error("Complète la projection et vérifie les virements déjà prévus.");
       const salary=cents($("salaryPaid").value);
-      const rows=Array.from(list.children,row=>{
-        const [name,target,balance]=row.querySelectorAll("input");
-        return {name:name.value.trim(),target:cents(target.value),balance:signedCents(balance.value)};
-      });
+      const payer=Number($("account").value);
+      const linked=list.querySelector("select")&&Array.from(list.querySelectorAll("select")).some(s=>s.value);
       const r=await project();
       if(version!==generation)return;
       if(r.status!=="available")throw Error("Projection suspendue. Vérifie le calendrier et le solde.");
+      const fresh=linked?await request("/api/accounts"):[];
+      if(version!==generation)return;
+      const used=new Set();
+      const rows=Array.from(list.children,row=>{
+        const [name,target,balance,incoming]=row.querySelectorAll("input");
+        const id=Number(row.querySelector("select").value);
+        let value;
+        if(id){
+          const a=destination(fresh,id,payer,r.as_of);
+          if(used.has(id))throw Error("Même compte sélectionné deux fois.");
+          used.add(id);
+          if(!row.loaded||row.loaded.id!==id||row.loaded.name!==a.name||
+             row.loaded.balance_as_of!==a.balance_as_of||row.loaded.current_balance_cents!==a.current_balance_cents){
+            $("allocationConfirmed").checked=false;
+            throw Error("Solde ou compte modifié. Sélectionne à nouveau la destination.");
+          }
+          value=a.current_balance_cents;
+        }else value=signedCents(balance.value);
+        return {name:name.value.trim(),target:cents(target.value),balance:value+cents(incoming.value)};
+      });
       const plan=allocateSalary(r.v7.extra_purchase_cents,salary,rows);
       output.textContent=["Plafond avant virements  "+euros(r.v7.extra_purchase_cents),
         ...plan.transfers.map(t=>t.name+"  "+euros(t.amount)+(t.missing?" · manque "+euros(t.missing):"")),
@@ -99,7 +153,7 @@ async function init(){
     $("reconciled").checked=false;$("calendar").checked=false;$("result").textContent="Recalcul requis.";$("balanceSaved").textContent="Solde actualisé. Rapprochement et calendrier à confirmer.";$("balanceForm").reset();
   });
   const project=()=>request("/api/v7/projection",{account_id:Number($("account").value),daily_cents:cents($("daily").value),covered_until:$("covered").value,reconciled:$("reconciled").checked,calendar_verified:$("calendar").checked,manual_id:$("manualId").value?Number($("manualId").value):null,manual_first_due:$("manualDue").value||null,manual_ended:$("manualEnded").checked});
-  initAllocation(project);
+  initAllocation(project,accounts);
   protect($("review"),$("result"),async()=>{
     const r=await project();
     if (r.status!=="available") {$("result").textContent="Projection suspendue : "+r.status;return;}

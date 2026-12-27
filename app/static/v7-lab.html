@@ -7,11 +7,14 @@
 <p>Simulation depuis le compte de la projection. Le salaire doit déjà figurer dans le solde. Les comptes sont servis dans l'ordre de saisie, dans la limite du disponible et du salaire crédité.</p>
 <form id="allocation" autocomplete="off">
 <label>Salaire déjà crédité (€)<input id="salaryPaid" inputmode="decimal" required></label>
-<p>Pour chaque destination, inclus dans son solde les virements déjà réservés ou en transit, une seule fois. Ne compte pas un virement reçu deux fois.</p>
+<p>Sélectionne un compte Flow ou saisis un compte externe. Ajoute uniquement les virements déjà réservés qui ne figurent pas encore dans le solde du destinataire.</p>
 <template id="destinationTemplate"><fieldset style="min-width:0"><legend>Destination</legend>
+<label>Compte destinataire<select><option value="">Compte externe manuel</option></select></label>
+<output aria-live="polite"></output>
 <label>Nom du compte<input maxlength="60" required></label>
 <label>Solde cible (€)<input inputmode="decimal" required></label>
-<label>Solde avec virements déjà prévus (€)<input inputmode="decimal" required></label>
+<label>Solde comptabilisé (€)<input inputmode="decimal" required></label>
+<label>Virements réservés non reçus (€)<input inputmode="decimal" value="0" required></label>
 <button type="button">Retirer ce compte</button></fieldset></template>
 <div id="destinations"></div><button id="addDestination" type="button">Ajouter une destination</button>
 <label><input type="checkbox" id="allocationConfirmed" required> Salaire reçu et soldes vérifiés, sans doublon avec les virements prévus.</label>

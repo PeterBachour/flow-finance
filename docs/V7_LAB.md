@@ -164,14 +164,19 @@ son budget quotidien et son calendrier. Déplier « Répartir mon salaire ».
 Le salaire saisi doit déjà être crédité dans le solde. Il limite les
 virements proposés et ne s'ajoute jamais au disponible.
 
-Les destinations sont manuelles et servies dans l'ordre de saisie.
-Indiquer le solde cible et le solde du destinataire après les virements
-déjà prévus ou en transit. Ne pas ajouter à nouveau un montant déjà reçu.
-Le besoin est la différence positive entre ces deux soldes. Chaque complément
-est plafonné par le minimum du salaire reçu et du disponible V7 restant à
-répartir. Le disponible final est le plafond V7 diminué des seuls compléments.
-Aucune opération ou réservation n'est créée. Les noms ne permettent pas
-de vérifier automatiquement l'identité des comptes ni les virements en transit.
+Les comptes Flow actifs en euros sont proposés hors compte payeur.
+Le solde de la copie est lu à la sélection et à nouveau avant le calcul.
+La date doit correspondre au jour à Paris et à la projection. Un changement
+de montant ou de date impose une nouvelle sélection. La lecture de la copie
+ne synchronise pas la banque. Un compte externe peut être saisi à la main.
+
+Indiquer le solde cible et les virements déjà réservés, encore absents du
+solde comptabilisé. Ces virements restent déclaratifs. Le complément est
+le maximum entre zéro et la cible diminuée du solde et des virements non reçus.
+Les comptes sont servis dans l'ordre de saisie. Chaque complément consomme
+le minimum du salaire reçu et du disponible V7 encore mobilisable.
+Aucune opération ou réservation n'est créée. Changer de payeur réinitialise
+les destinations. Vérifier les doublons entre comptes externes et comptes Flow.
 
 Exemple fictif avec un plafond de 295 € et un salaire reçu de 3 200 €.
 Le premier compte vise 1 200 € et dispose de 1 100 € après virements prévus.

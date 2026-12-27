@@ -17,3 +17,13 @@ assert.throws(()=>split(1,0,rows));
 assert.throws(()=>split(undefined,10,rows));
 assert.throws(()=>split(1,1,[]));
 console.log("11 cas de répartition validés");
+const destination=vm.runInNewContext(source.slice(0,source.indexOf("let expenseKey"))+"\ndestination");
+const day="2027-01-03";
+const account={id:2,is_active:1,currency:"EUR",current_balance_cents:-1,balance_as_of:day};
+assert.equal(destination([account],2,1,day).current_balance_cents,-1);
+for(const diff of [{is_active:0},{currency:"USD"},{balance_as_of:null},{balance_as_of:"2027-01-02"},{balance_as_of:"2027-01-04"},{current_balance_cents:null}]){
+  assert.throws(()=>destination([{...account,...diff}],2,1,day));
+}
+assert.throws(()=>destination([account],2,2,day));
+assert.throws(()=>destination([],2,1,day));
+console.log("9 cas de destination validés");
