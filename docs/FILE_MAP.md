@@ -21,6 +21,9 @@
 - `app/spending_classification.py` : classification analytique.
 - `app/transfer_intelligence.py` : transferts internes.
 
+- `maintenance/anonymize_v6.py` reconstruit en mémoire une fixture V6 privée à partir d’une sauvegarde fermée.
+- `maintenance/rehearse_v6.py` exécute localement le scénario Compose de migration et de restauration avec cette fixture.
+
 ## Calculs financiers
 
 - `app/financial_engine_v2.py` : moteur de synthèse central.

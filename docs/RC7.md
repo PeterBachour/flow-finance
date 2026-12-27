@@ -2,6 +2,8 @@
 
 Branche `feat/v7-cashflow-core`, départ `76027e7`. Utiliser une machine de recette, une origine et un répertoire dédiés. Ne pas monter un volume de production, utiliser une base bancaire réelle ou lancer le helper historique. Le laboratoire reste un processus distinct.
 
+Pour une répétition fondée sur la structure d’une sauvegarde fermée, suivre [la procédure de reconstruction privée V6.6.10](V6_ANONYMISATION.md). Seule la fixture reconstruite entre dans les conteneurs.
+
 ## Démarrage local avec Python
 
 Depuis une copie dédiée de la branche, dans un environnement virtuel Python 3.12 activé, installer les dépendances avec `python -m pip install -r requirements.txt`. Sous PowerShell, choisir une nouvelle base synthétique et fournir le secret uniquement au processus de recette.
