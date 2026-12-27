@@ -288,8 +288,11 @@ async function init(){
     review=undefined;$("commitReview").disabled=true;$("pending").replaceChildren();
     try {const rows=await request("/api/imports/inbox?limit=100");
     if(version!==inboxVersion)return;
-    for(const row of rows){const label=document.createElement("label"),box=document.createElement("input");box.type="checkbox";box.value=row.id;label.append(box,document.createTextNode(" "+row.booking_date+" · "+row.label+" · "+euros(row.amount_cents)));$("pending").append(label);}
+    for(const row of rows){const label=document.createElement("label"),box=document.createElement("input");box.type="checkbox";box.value=row.id;box.dataset.group=(row.label||"").trim().toLocaleLowerCase()+"|"+row.amount_cents;label.append(box,document.createTextNode(" "+row.booking_date+" · "+row.label+" · "+euros(row.amount_cents)));$("pending").append(label);}
     if(!rows.length){$("pending").textContent="Aucun mouvement en attente.";return;}
+    const selectAll=document.createElement("button");selectAll.type="button";selectAll.textContent="Sélectionner les mouvements affichés";
+    selectAll.onclick=()=>$("pending").querySelectorAll("input").forEach(input=>{input.checked=true;});
+    $("pending").prepend(selectAll);
     try{
       const hints=await request("/api/v7/review-suggestions",{ids:rows.map(r=>Number(r.id))});
       if(version!==inboxVersion)return;
@@ -301,6 +304,12 @@ async function init(){
         if(box)box.parentElement.append(document.createTextNode(" · "+hint.category+" ? ("+hint.days+" jours validés)"));
       }
       if(groups.size)suggestions.textContent="Suggestions par libellé et compte. Chaque bouton remplace la sélection.";
+      const byGroup=new Map();
+      for(const row of rows){const key=(row.label||"").trim().toLocaleLowerCase()+"|"+row.amount_cents;if(!byGroup.has(key))byGroup.set(key,[]);byGroup.get(key).push(row);}
+      for(const group of byGroup.values())if(group.length>1){
+        const button=document.createElement("button");button.type="button";button.textContent="Sélectionner le groupe "+group[0].label+" ("+group.length+")";
+        button.onclick=()=>{$("pending").querySelectorAll("input").forEach(input=>input.checked=group.some(row=>String(row.id)===input.value));$('classifyResult').textContent="Vérifie le groupe puis prévisualise la sélection.";};suggestions.append(button);
+      }
       for(const [category,ids] of groups){
         const button=document.createElement("button");
         button.type="button";
