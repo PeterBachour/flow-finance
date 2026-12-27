@@ -184,3 +184,28 @@ def manual_recurrences(account_id: int = 0):
                AND frequency='monthly' AND lower(detection_status)='manual'
                AND lower(COALESCE(source_type,'')) NOT IN ('history','auto','detected') ORDER BY id""",
             (account_id,))]
+
+class ScenarioFlow(BaseModel):
+    id: str = Field(min_length=1, max_length=80)
+    label: str = Field(min_length=1, max_length=180)
+    kind: str
+    amount_cents: StrictInt = Field(ge=-100_000_000_000, le=100_000_000_000)
+    start: date
+    end: date
+
+class ScenarioRequest(BaseModel):
+    start: date
+    months: StrictInt = Field(ge=1, le=36)
+    opening_cents: StrictInt = Field(ge=-100_000_000_000, le=100_000_000_000)
+    reserve_cents: StrictInt = Field(ge=0, le=100_000_000_000)
+    flows: list[ScenarioFlow] = Field(max_length=100)
+
+@router.post("/scenarios/monthly")
+def monthly_scenario(payload: ScenarioRequest):
+    from .v7_long_range import MonthlyFlow, project_months
+    try:
+        return project_months(payload.start, payload.months, payload.opening_cents,
+                              payload.reserve_cents,
+                              tuple(MonthlyFlow(**flow.model_dump()) for flow in payload.flows))
+    except (ValueError, OverflowError) as exc:
+        raise HTTPException(400, str(exc)) from exc

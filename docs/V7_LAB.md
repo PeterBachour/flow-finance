@@ -87,3 +87,18 @@ restant due (mois actuel ou suivant) ou confirmer sa fin sans impayé. Le
 choix est strictement limité à la projection et n'écrit pas dans SQLite ;
 les autres incohérences restent bloquantes. La projection rejette aussi
 désormais les mouvements comptabilisés datés dans le futur.
+
+## Simulation longue expérimentale (hors release de base)
+
+Le nouveau calcul à horizon de 1 à 36 mois ne lit ni ne modifie SQLite.
+Entrer les phases de flux de trésorerie souhaitées, avec premier et dernier
+mois inclus. Exemple : revenu de remplacement jusqu'à mars, salaire à partir
+d'avril, loyer jusqu'à juin, mensualité de crédit à partir de novembre, achats
+fractionnés et versements d'épargne avec leur propre période. Les montants
+restent des hypothèses saisies ; aucune estimation d'ARE, de taux, de TAEG
+ou de fiscalité n'est calculée. Ne compter qu'une jambe d'un transfert sur
+le compte analysé. La réserve est une protection, pas un débit mensuel.
+Le point bas mensuel suppose les débits avant tous crédits : prudent mais
+pas une prévision quotidienne. Une comparaison en mémoire est disponible
+entre deux scénarios de même horizon. Actualiser les hypothèses avant de
+prendre une décision réelle. Aucune sauvegarde de scénario dans le registre.

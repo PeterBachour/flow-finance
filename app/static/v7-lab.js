@@ -93,5 +93,39 @@ async function init(){
     catch(e){$("classifyResult").textContent=e.message;}
   });
 }
+function signedCents(value){const raw=value.trim();return raw.startsWith("-")?-cents(raw.slice(1)):cents(raw);}
+const kindLabels={salary:"Salaire",replacement:"Revenu de remplacement",exceptional:"Entrée exceptionnelle",refund:"Remboursement",fixed:"Charges",living:"Vie courante",rent:"Loyer",mortgage:"Crédit immo",purchase:"Achat / mensualité",saving:"Épargne",investment:"Investissement",transfer:"Virement"};
+let scenarioCurrent, scenarioBaseline;
+$("addFlow").addEventListener("click",()=>{
+  const fieldset=document.createElement("fieldset");
+  const legend=document.createElement("legend");legend.textContent="Phase mensuelle";fieldset.append(legend);
+  const fields={};
+  for(const [key,text,type] of [["label","Libellé","text"],["kind","Nature","select"],["amount","Montant signé (€)","text"],["start","Début inclus","month"],["end","Fin incluse","month"]]){
+    const label=document.createElement("label");label.textContent=text;
+    const input=document.createElement(type==="select"?"select":"input");
+    input.dataset.key=key;input.required=true;
+    if(type==="select")for(const [v,t] of Object.entries(kindLabels))input.append(new Option(t,v));
+    else input.type=type;
+    if (key==="amount")input.inputMode="decimal";
+    if (key==="start"||key==="end")input.value=$("scenarioStart").value;
+    label.append(input);fieldset.append(label);fields[key]=input;
+  }
+  const remove=document.createElement("button");remove.type="button";remove.textContent="Supprimer cette phase";remove.addEventListener("click",()=>fieldset.remove());fieldset.append(remove);
+  $("scenarioFlows").append(fieldset);
+});
+protect($("scenario"),$("scenarioResult"),async()=>{
+  const flows=[...$("scenarioFlows").querySelectorAll("fieldset")].map((row,i)=>{
+    const get=key=>row.querySelector('[data-key="'+key+'"]').value;
+    return {id:String(i+1),label:get("label"),kind:get("kind"),amount_cents:signedCents(get("amount")),start:get("start")+"-01",end:get("end")+"-01"};
+  });
+  const result=await request("/api/v7/scenarios/monthly",{start:$("scenarioStart").value+"-01",months:Number($("scenarioMonths").value),opening_cents:signedCents($("scenarioOpening").value),reserve_cents:cents($("scenarioReserve").value),flows});
+  scenarioCurrent=result;$("baseline").disabled=false;
+  $("scenarioResult").textContent="Clôture conditionnelle : "+euros(result.closing_cents)+" · enveloppe basse prudente : "+euros(result.minimum_before_credits_cents)+" ("+result.minimum_month.slice(0,7)+"). Premier risque avant crédits : "+(result.first_overdraft_month||"aucun")+". Hypothèse prudente : débits avant crédits dans chaque mois.";
+  const body=$("scenarioTable").querySelector("tbody");body.replaceChildren();
+  for(const point of result.points){const tr=document.createElement("tr");for(const value of [point.month.slice(0,7),euros(point.income_cents),euros(point.outflows_cents),euros(point.closing_cents),euros(point.before_credits_cents)]){const td=document.createElement("td");td.textContent=value;tr.append(td);}body.append(tr);}
+  if(scenarioBaseline){const same=result.points.length===scenarioBaseline.points.length&&result.points[0].month===scenarioBaseline.points[0].month;
+    $("comparison").textContent=same?"Écart de clôture avec la référence : "+euros(result.closing_cents-scenarioBaseline.closing_cents):"La référence a un autre horizon ; comparaison désactivée.";}
+});
+$("baseline").addEventListener("click",()=>{scenarioBaseline=scenarioCurrent;$("comparison").textContent="Référence conservée dans cette page seulement. Modifie les phases pour comparer.";});
 init().catch(err=>{$("result").textContent="Connexion locale nécessaire : "+err.message;});
 if ("serviceWorker" in navigator && window.isSecureContext) navigator.serviceWorker.register("/v7/sw.js",{scope:"/v7/"}).catch(()=>{});

@@ -74,6 +74,13 @@ def test_local_operations():
                 assert client.post("/api/v7/review-selection",headers=headers,json={**review,"fingerprint":preview["fingerprint"]}).json()=={"status":"reviewed","count":2}
                 assert client.get("/api/imports/inbox").json()==[]
                 assert client.post("/api/v7/review-selection",headers=headers,json={**review,"fingerprint":preview["fingerprint"]}).status_code==409
+                scenario=dict(start="2027-01-01",months=36,opening_cents=100000,reserve_cents=20000,flows=[dict(id="f",label="Fixture",kind="rent",amount_cents=-20000,start="2027-01-01",end="2027-03-01")])
+                with db.connection() as conn: count=conn.execute("SELECT COUNT(*) FROM transactions").fetchone()[0]
+                result=client.post("/api/v7/scenarios/monthly",headers=headers,json=scenario)
+                assert result.status_code==200,result.text
+                assert len(result.json()["points"])==36
+                assert result.json()["closing_cents"]==40000
+                with db.connection() as conn: assert conn.execute("SELECT COUNT(*) FROM transactions").fetchone()[0]==count
             assert sqlite3.connect(path).execute("PRAGMA integrity_check").fetchone()==("ok",)
         """)
     subprocess.run([sys.executable,"-c",script], check=True)
