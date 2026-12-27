@@ -109,7 +109,9 @@ def main():
     app = create_app(path, demo=args.demo)
     print("V7 lab (copie indépendante) : http://127.0.0.1:8013/v7/", flush=True)
     import uvicorn
-    uvicorn.run(app, host="127.0.0.1", port=8013, access_log=False)
+    # Docker publie le port vers l'hôte. Le middleware ci-dessus conserve la restriction
+    # d'accès aux hôtes locaux autorisés.
+    uvicorn.run(app, host="0.0.0.0", port=8013, access_log=False)
 
 if __name__ == "__main__":
     main()
