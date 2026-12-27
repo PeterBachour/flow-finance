@@ -82,3 +82,85 @@ def observe_balance(payload: BalanceObservation):
     from .financial_routes import update_current_balance, BalanceSnapshotIn
     return update_current_balance(payload.account_id, BalanceSnapshotIn(
         current_balance_cents=payload.balance_cents, balance_as_of=payload.bank_date))
+
+class Plan(BaseModel):
+    account_id: int = Field(gt=0)
+    amount_cents: StrictInt = Field(ge=-100_000_000_000, le=100_000_000_000)
+    due_date: date
+    label: str = Field(min_length=1, max_length=180)
+    kind: str
+    request_id: UUID
+    confirmed: StrictBool
+
+@router.post("/plans", status_code=201)
+def record_plan(payload: Plan):
+    """Reserve a future dated flow once, independently of the bank ledger."""
+    debit_kinds = {"commitment", "saving", "investment", "transfer"}
+    credit_kinds = {"salary", "replacement", "exceptional", "refund", "transfer"}
+    if (not payload.confirmed or not payload.label.strip() or payload.due_date < today()
+            or payload.amount_cents == 0
+            or payload.kind not in (debit_kinds if payload.amount_cents < 0 else credit_kinds)):
+        raise HTTPException(400, "Échéance, sens et nature du flux à confirmer.")
+    key = f"v7-plan:{payload.request_id}"
+    target = (payload.account_id, payload.due_date.isoformat(), payload.amount_cents,
+              payload.label.strip(), payload.kind)
+    with connection() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        row = conn.execute("SELECT id,account_id,due_date,amount_cents,label,kind FROM planned_transactions WHERE source_key=?", (key,)).fetchone()
+        if row:
+            if tuple(row)[1:] != target:
+                raise HTTPException(409, "Identifiant déjà utilisé.")
+            return {"id": row["id"], "status": "already_recorded"}
+        if not conn.execute("SELECT 1 FROM accounts WHERE id=? AND is_active=1 AND currency='EUR'", (payload.account_id,)).fetchone():
+            raise HTTPException(404, "Compte EUR actif introuvable.")
+        if conn.execute("SELECT 1 FROM planned_transactions WHERE account_id=? AND due_date=? AND amount_cents=? AND status IN ('planned','matched')", target[:3]).fetchone():
+            raise HTTPException(409, "Échéance similaire à vérifier avant toute nouvelle réservation.")
+        cursor = conn.execute("""INSERT INTO planned_transactions(account_id,due_date,amount_cents,label,kind,
+            certainty,status,source_type,source_status,source_key)
+            VALUES(?,?,?,?,?,'confirmed','planned','manual','confirmed',?)""", (*target, key))
+        return {"id": cursor.lastrowid, "status": "recorded"}
+
+class ReviewSelection(BaseModel):
+    ids: list[int] = Field(min_length=1, max_length=100)
+    category: str = Field(min_length=1, max_length=80)
+    transaction_type: str
+    fingerprint: str | None = None
+
+@router.post("/review-selection")
+def review_selection(payload: ReviewSelection):
+    """Preview and commit exactly the same pending rows, not evolving groups."""
+    import hashlib
+    import json
+    from .imports import ensure_import_schema, refresh_review_counts
+    ids = sorted(set(payload.ids))
+    if len(ids) != len(payload.ids) or min(ids) <= 0 or payload.transaction_type not in {"expense", "income", "refund", "transfer"}:
+        raise HTTPException(400, "Sélection ou nature invalide.")
+    if (payload.category == "Transfert interne") != (payload.transaction_type == "transfer"):
+        raise HTTPException(400, "Choisir ensemble la nature et la catégorie transfert.")
+    with connection() as conn:
+        ensure_import_schema(conn)
+        conn.commit()  # additive schema only; start the complete preview/commit transaction afterwards
+        conn.execute("BEGIN IMMEDIATE")
+        if not conn.execute("SELECT 1 FROM categories WHERE name=? AND is_active=1", (payload.category,)).fetchone():
+            raise HTTPException(400, "Catégorie inconnue.")
+        placeholders = ",".join("?" for _ in ids)
+        rows = [dict(row) for row in conn.execute(f"""
+            SELECT t.id,t.account_id,t.booking_date,t.label,t.amount_cents,t.category,t.transaction_type,t.is_internal_transfer
+            FROM transactions t JOIN transaction_import_meta m ON m.transaction_id=t.id
+            WHERE m.review_status='needs_review' AND t.id IN ({placeholders}) ORDER BY t.id
+            """, ids)]
+        if len(rows) != len(ids):
+            raise HTTPException(409, "La sélection a changé ; relancer la revue.")
+        if ((payload.transaction_type == "expense" and any(r["amount_cents"] >= 0 for r in rows))
+            or (payload.transaction_type in {"income", "refund"} and any(r["amount_cents"] <= 0 for r in rows))):
+            raise HTTPException(400, "Séparer les débits et crédits avant de valider.")
+        token = hashlib.sha256(json.dumps([rows, payload.category, payload.transaction_type], sort_keys=True).encode()).hexdigest()
+        if payload.fingerprint is None:
+            return {"status": "preview", "rows": rows, "fingerprint": token}
+        if token != payload.fingerprint:
+            raise HTTPException(409, "La sélection ou la classification a changé ; relancer la revue.")
+        conn.execute(f"UPDATE transactions SET category=?,transaction_type=?,is_internal_transfer=? WHERE id IN ({placeholders})",
+                     (payload.category,payload.transaction_type,int(payload.transaction_type=="transfer"),*ids))
+        conn.execute(f"UPDATE transaction_import_meta SET review_status='accepted' WHERE transaction_id IN ({placeholders})",ids)
+        refresh_review_counts(conn)
+        return {"status": "reviewed", "count": len(ids)}

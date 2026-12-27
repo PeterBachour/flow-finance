@@ -57,6 +57,14 @@ def create_app(path: Path):
     def page():
         return FileResponse(Path(__file__).parent / "static" / "v7-lab.html")
 
+    @app.get("/v7/manifest.webmanifest")
+    def manifest():
+        return FileResponse(Path(__file__).parent / "static" / "v7-lab-manifest.json", media_type="application/manifest+json")
+
+    @app.get("/v7/sw.js")
+    def worker():
+        return FileResponse(Path(__file__).parent / "static" / "v7-lab-sw.js", media_type="application/javascript")
+
     @app.middleware("http")
     async def local_only(request: Request, call_next):
         host = request.headers.get("host", "")

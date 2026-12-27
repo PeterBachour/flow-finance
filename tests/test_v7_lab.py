@@ -26,6 +26,10 @@ def test_local_operations():
                     conn.execute("INSERT INTO planned_transactions(account_id,due_date,amount_cents,label) VALUES(1,?,-10000,'Fictif')",((day+timedelta(days=2)).isoformat(),))
                 assert client.get("/v7/").status_code==200
                 assert client.get("/static/v7-lab.js").status_code==200
+                assert client.get("/v7/manifest.webmanifest").json()["scope"]=="/v7/"
+                assert client.get("/v7/sw.js").status_code==200
+                assert client.get("/sw.js").status_code==403
+                assert client.get("/api/accounts").headers["cache-control"]=="no-store"
                 assert client.get("/api/accounts").json()[0]["current_balance_cents"]==100000
                 assert client.get("/api/update/status").status_code==403
                 payload=dict(account_id=1,daily_cents=1000,covered_until=(day+timedelta(days=60)).isoformat(),reconciled=True,calendar_verified=True)
@@ -45,6 +49,31 @@ def test_local_operations():
                 assert client.post("/api/v7/balance",headers=headers,json={**observation,"bank_confirmed":False}).status_code==400
                 assert client.post("/api/v7/balance",headers=headers,json=observation).status_code==200
                 assert client.get("/api/accounts").json()[0]["current_balance_cents"]==99500
+                plan=dict(account_id=1,due_date=(day+timedelta(days=4)).isoformat(),amount_cents=-2000,label="Savings",kind="saving",request_id=str(uuid.uuid4()),confirmed=True)
+                assert client.post("/api/v7/plans",headers=headers,json=plan).json()["status"]=="recorded"
+                assert client.post("/api/v7/plans",headers=headers,json=plan).json()["status"]=="already_recorded"
+                assert client.post("/api/v7/plans",headers=headers,json={**plan,"request_id":str(uuid.uuid4())}).status_code==409
+                assert client.post("/api/v7/plans",headers=headers,json={**plan,"amount_cents":2000}).status_code==400
+                assert client.get("/api/accounts").json()[0]["current_balance_cents"]==99500
+                assert client.post("/api/v7/projection",headers=headers,json=payload).json()["v7"]["outflows_by_kind_cents"]["saving"]==2000
+                csv=b"Date;Libelle;Montant\\n01/12/2026;ZXY_TEST_A;-12,34\\n02/12/2026;ZXY_TEST_B;-15,23\\n"
+                staged=client.post("/api/imports/bulk/analyze",headers=headers,data={"account_id":"1"},files=[("files",("synthetic.csv",csv,"text/csv"))])
+                assert staged.status_code==201,staged.text
+                st=staged.json()
+                assert st["documents"][0]["status"]=="ready",st
+                assert client.get("/api/imports/inbox").json()==[]
+                commit=client.post(f"/api/imports/bulk/{st['batch_id']}/commit",headers=headers,json={})
+                assert commit.status_code==200,commit.text
+                rows=client.get("/api/imports/inbox").json()
+                assert len(rows)==2,rows
+                review=dict(ids=[row["id"] for row in rows],category="Alimentation",transaction_type="expense")
+                preview=client.post("/api/v7/review-selection",headers=headers,json=review).json()
+                assert preview["status"]=="preview",preview
+                assert len(client.get("/api/imports/inbox").json())==2
+                assert client.post("/api/v7/review-selection",headers=headers,json={**review,"fingerprint":"bad"}).status_code==409
+                assert client.post("/api/v7/review-selection",headers=headers,json={**review,"fingerprint":preview["fingerprint"]}).json()=={"status":"reviewed","count":2}
+                assert client.get("/api/imports/inbox").json()==[]
+                assert client.post("/api/v7/review-selection",headers=headers,json={**review,"fingerprint":preview["fingerprint"]}).status_code==409
             assert sqlite3.connect(path).execute("PRAGMA integrity_check").fetchone()==("ok",)
         """)
     subprocess.run([sys.executable,"-c",script], check=True)

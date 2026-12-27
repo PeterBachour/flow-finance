@@ -7,7 +7,7 @@ function cents(s) {
   return Number(match[1])*100 + Number((match[2]||"").padEnd(2,"0"));
 }
 async function request(path,body) {
-  const opts = body === undefined ? {} : {method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)};
+  const opts = body === undefined ? {} : body instanceof FormData ? {method:"POST",body} : {method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)};
   const res = await fetch(path,{...opts,cache:"no-store"});
   const data = await res.json();
   if (!res.ok) throw Error(typeof data.detail==="string"?data.detail:"Saisie à vérifier");
@@ -22,10 +22,10 @@ function protect(form, output, fn) {
     try {await fn();} catch(err){output.textContent=err.message;} finally{button.disabled=false;}
   });
 }
-let expenseKey;
+let expenseKey, planKey;
 async function init(){
   const accounts=await request("/api/accounts"),categories=await request("/api/categories");
-  options($("account"),accounts,"id","name");options($("balanceAccount"),accounts,"id","name");options($("expenseAccount"),accounts,"id","name");options($("category"),categories,"name","name");
+  options($("account"),accounts,"id","name");options($("balanceAccount"),accounts,"id","name");options($("expenseAccount"),accounts,"id","name");options($("planAccount"),accounts,"id","name");options($("importAccount"),accounts,"id","name");options($("reviewCategory"),categories,"name","name");options($("category"),categories,"name","name");
   protect($("balanceForm"),$("balanceSaved"),async()=>{
     const raw=$("balanceAmount").value.trim();const value=raw.startsWith("-")?-cents(raw.slice(1)):cents(raw);
     await request("/api/v7/balance",{account_id:Number($("balanceAccount").value),balance_cents:value,bank_date:$("balanceDate").value,bank_confirmed:$("bankConfirmed").checked});
@@ -43,5 +43,49 @@ async function init(){
     expenseKey=undefined;$("expense").reset();$("reconciled").checked=false;$("calendar").checked=false;$("result").textContent="Recalcul requis.";$("saved").textContent="Dépense enregistrée. Solde observé inchangé.";
   });
   $("expense").addEventListener("input",()=>{expenseKey=undefined;});
+  protect($("plan"),$("planSaved"),async()=>{
+    const raw=$("planAmount").value.trim();const value=raw.startsWith("-")?-cents(raw.slice(1)):cents(raw);planKey ||= crypto.randomUUID();
+    await request("/api/v7/plans",{account_id:Number($("planAccount").value),amount_cents:value,due_date:$("planDate").value,label:$("planLabel").value,kind:$("planKind").value,request_id:planKey,confirmed:$("planConfirmed").checked});
+    planKey=undefined;$("plan").reset();$("calendar").checked=false;$("result").textContent="Recalcul requis.";$("planSaved").textContent="Flux programmé, aucun débit bancaire créé.";
+  });
+  $("plan").addEventListener("input",()=>{planKey=undefined;});
+  let batch, review;
+  function invalidate(){ $("reconciled").checked=false;$("calendar").checked=false;$("result").textContent="Recalcul requis."; }
+  $("importForm").addEventListener("input",()=>{batch=undefined;$("commitImport").disabled=true;});
+  protect($("importForm"),$("importResult"),async()=>{
+    batch=undefined;$("commitImport").disabled=true;
+    const fd=new FormData();fd.append("account_id",$("importAccount").value);
+    for(const f of $("documents").files)fd.append("files",f);
+    const r=await request("/api/imports/bulk/analyze",fd);
+    $("importResult").textContent=r.documents.map(d=>d.filename+" : "+d.status+(d.warning?" · "+d.warning:"")).join("\n");
+    if (r.preflight?.can_commit && r.documents.some(d=>d.status==="ready")){batch=r.batch_id;$("commitImport").disabled=false;} else $("importResult").textContent+="\nLot à vérifier avant validation.";
+  });
+  $("commitImport").addEventListener("click",async()=>{
+    if(!batch)return;const id=batch;$("commitImport").disabled=true;
+    try{await request("/api/imports/bulk/"+id+"/commit",{});batch=undefined;$("importResult").textContent="Lot validé sur la copie.";invalidate();}
+    catch(e){$("importResult").textContent=e.message; batch=undefined;}
+  });
+  $("loadInbox").addEventListener("click",async()=>{
+    review=undefined;$("commitReview").disabled=true;$("pending").replaceChildren();
+    try {const rows=await request("/api/imports/inbox?limit=100");
+    for(const row of rows){const label=document.createElement("label"),box=document.createElement("input");box.type="checkbox";box.value=row.id;label.append(box,document.createTextNode(" "+row.booking_date+" · "+row.label+" · "+euros(row.amount_cents)));$("pending").append(label);}
+    if(!rows.length)$("pending").textContent="Aucun mouvement en attente.";
+    }catch(e){$("classifyResult").textContent=e.message;}
+  });
+  $("classify").addEventListener("input",()=>{review=undefined;$("commitReview").disabled=true;});
+  protect($("classify"),$("classifyResult"),async()=>{
+    review=undefined;$("commitReview").disabled=true;
+    const payload={ids:[...$("pending").querySelectorAll("input:checked")].map(x=>Number(x.value)),category:$("reviewCategory").value,transaction_type:$("reviewType").value};
+    const r=await request("/api/v7/review-selection",payload);
+    review={...payload,fingerprint:r.fingerprint};
+    $("classifyResult").textContent=r.rows.map(x=>x.booking_date+" · "+x.label+" · "+euros(x.amount_cents)).join("\n")+"\nNouvelle catégorie : "+payload.category;
+    $("commitReview").disabled=false;
+  });
+  $("commitReview").addEventListener("click",async()=>{
+    if(!review)return;const payload=review;review=undefined;$("commitReview").disabled=true;
+    try{const r=await request("/api/v7/review-selection",payload);$("classifyResult").textContent=r.count+" mouvements validés.";invalidate();$("loadInbox").click();}
+    catch(e){$("classifyResult").textContent=e.message;}
+  });
 }
-init().catch(err=>{$("result").textContent=err.message;});
+init().catch(err=>{$("result").textContent="Connexion locale nécessaire : "+err.message;});
+if ("serviceWorker" in navigator && window.isSecureContext) navigator.serviceWorker.register("/v7/sw.js",{scope:"/v7/"}).catch(()=>{});

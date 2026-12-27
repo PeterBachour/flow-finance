@@ -58,3 +58,24 @@ des mouvements, imports et leur revue, engagement, répartition de revenus,
 virements et épargne), tests de navigation effective sur iPhone et PWA,
 validation réelle et migration de release sur copie, critères et procédure
 de déploiement/retour arrière. Pas de mise en production à ce stade.
+
+## Incrément 2
+
+- Saisie de flux datés (charges, entrées conditionnelles, virement, épargne
+  et investissement) par compte, séparée du registre et du solde observé.
+- Import natif de relevés et fiches de paie par lot, avec analyse, contrôle
+  d'incohérence et confirmation distincte. L'analyse n'insère pas de transactions.
+- Revue de 100 mouvements maximum par sélection exacte, avec empreinte de
+  la prévisualisation : si les mouvements ou la classification changent,
+  nouvelle revue obligatoire. Les débits et crédits de nature différente
+  ne sont pas classés ensemble. Les anciennes règles d'auto-catégorisation
+  restent disponibles via les parcours existants.
+- Manifest et worker séparés, scope /v7/. Seuls les fichiers statiques de la
+  page sont mis en cache ; les API et données ne sont jamais mises en cache
+  par le worker V7. Le calcul et les écritures exigent une connexion locale.
+  L'installation réelle iPhone reste à tester.
+
+Le test d'intégration couvre l'analyse et la validation d'un CSV fictif, deux
+mouvements à revoir, l'empreinte périmée, la répétition de requêtes et la
+conservation du solde. Une fiche de paie réelle, la validation de la base réelle
+et les parcours tactiles ne sont pas certifiés.
