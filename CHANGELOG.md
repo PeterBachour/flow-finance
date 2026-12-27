@@ -1,3 +1,12 @@
+## 7.0.0-rc.1 — 27 décembre 2026
+
+- Accueil V7 dans FastAPI, écrans historiques sous `/legacy/` et laboratoire séparé.
+- Initialisation commune sans import automatique Notion. Les catégories présentes conservent leurs identifiants et leur configuration.
+- Clôtures bancaires datées et rapprochées synchronisées après validation. Priorité au solde de même date ou plus récent.
+- Sélection explicite du premier compte courant. Les contrôles de fraîcheur, de rapprochement et de calendrier restent obligatoires.
+- Authentification Basic, origine exacte, écritures de mise à jour désactivées et PWA limitée aux ressources déclarées.
+- [Recette, restrictions et rollback](docs/RC7.md).
+
 ## 6.6.10 — Contrat preflight complet
 - Le preflight applicatif expose `missing_months` et `missing_month_count`.
 - Le CLI corpus reutilise ce contrat commun au lieu d'un calcul separe.

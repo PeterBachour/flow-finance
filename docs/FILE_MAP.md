@@ -4,7 +4,9 @@
 
 - `app/main.py` : application FastAPI, middleware, montage du frontend et assemblage des routes.
 - `app/version.py` : version applicative exposée par l'API.
-- `app/static/index.html` : shell de la PWA.
+- `app/v7.html`, `app/v7_shell.py` et `app/static/v7-lab.js` composent l’accueil partagé avec le laboratoire.
+- `app/static/index.html` sert les écrans historiques.
+- `app/startup.py` regroupe les migrations et `app/security.py` contrôle les requêtes de l’application standard.
 - `app/static/app.css` : design system actif.
 - `app/static/v4-ui.js` : runtime principal consolidé.
 - `app/static/sw.js` : cache et cycle de mise à jour PWA.

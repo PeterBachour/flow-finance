@@ -1,6 +1,6 @@
 # Flow Finance
 
-> Version 6.6.10 — cockpit prédictif avec Safe to Spend certifié et trajectoire quotidienne jusqu'au prochain salaire.
+> **7.0.0-rc.1** · Recette isolée uniquement. Suivre [le guide de recette et de rollback](docs/RC7.md). Les anciennes instructions V6 de démarrage et de mise à jour ci-dessous sont historiques.
 
 Flow Finance est une PWA personnelle de pilotage financier, auto-hébergée et orientée décision.
 
