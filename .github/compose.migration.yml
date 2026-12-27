@@ -1,0 +1,54 @@
+# CI only. No host paths, published ports, external network or update helper.
+x-server: &server
+  network_mode: none
+  environment: &env
+    FLOW_DB_PATH: /data/synthetic.sqlite
+    FLOW_UPDATE_ENABLED: "0"
+    FLOW_MIGRATION_TEST: "1"
+  healthcheck:
+    test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8010/api/health', timeout=3).read()"]
+    interval: 2s
+    timeout: 4s
+    retries: 20
+
+services:
+  legacy:
+    <<: *server
+    image: flow-finance:v6-ci
+    volumes:
+      - working:/data
+  candidate:
+    <<: *server
+    image: flow-finance:ci
+    environment:
+      <<: *env
+      FLOW_PASSWORD: ${FLOW_PASSWORD:?CI password required}
+    volumes:
+      - working:/data
+      - backup:/backup:ro
+  rollback:
+    <<: *server
+    image: flow-finance:v6-ci
+    volumes:
+      - restored:/data
+      - backup:/backup:ro
+  save:
+    image: flow-finance:ci
+    network_mode: none
+    environment: *env
+    volumes:
+      - working:/data:ro
+      - backup:/backup
+  restore:
+    image: flow-finance:ci
+    network_mode: none
+    environment: *env
+    volumes:
+      - backup:/backup:ro
+      - working:/migrated:ro
+      - restored:/data
+
+volumes:
+  working:
+  backup:
+  restored:

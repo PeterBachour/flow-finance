@@ -90,3 +90,44 @@ jobs:
           python -m tests.compose_http --apply
           "${compose[@]}" up --no-build --force-recreate --wait --wait-timeout 100
           python -m tests.compose_http
+
+      - name: Check out the pinned V6.6.10 release for migration testing
+        uses: actions/checkout@v4
+        with:
+          ref: 635804e59259f4a1f975e717f783997370d64625
+          path: .ci-v6
+          persist-credentials: false
+
+      - name: Rehearse V6.6.10 migration, V7 restart and V6 rollback under Compose
+        env:
+          COMPOSE_PROJECT_NAME: flow-migration-${{ github.run_id }}-${{ github.run_attempt }}
+        run: |
+          set -euo pipefail
+          docker build --build-arg GIT_COMMIT="$(git -C .ci-v6 rev-parse HEAD)" -t flow-finance:v6-ci .ci-v6
+          FLOW_PASSWORD=$(openssl rand -hex 32)
+          echo "::add-mask::$FLOW_PASSWORD"
+          export FLOW_PASSWORD
+          compose=(docker compose --env-file "$(mktemp)" -f .github/compose.migration.yml)
+          cleanup() {
+            if [ "$?" -ne 0 ]; then
+              "${compose[@]}" ps -a || true
+              "${compose[@]}" logs --no-color --tail 100 || true
+            fi
+            "${compose[@]}" down --volumes
+          }
+          trap cleanup EXIT
+          run_once() {
+            "${compose[@]}" run --rm -T --no-deps --entrypoint python "$1" - "$2" --apply < tests/compose_migration.py
+          }
+          start_and_probe() {
+            "${compose[@]}" up --no-build --force-recreate --wait --wait-timeout 90 "$1"
+            "${compose[@]}" exec -T "$1" python - "$2" --apply < tests/compose_migration.py
+            "${compose[@]}" stop "$1"
+          }
+          run_once legacy seed
+          start_and_probe legacy legacy
+          run_once save save
+          start_and_probe candidate candidate
+          start_and_probe candidate restart
+          run_once restore restore
+          start_and_probe rollback rollback
