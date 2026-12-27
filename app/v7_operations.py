@@ -36,6 +36,33 @@ def decision_dashboard(account_id: int):
                 "planned": planned[:12], "recurring_monthly_cents": sum(-r['amount_cents'] for r in recurring),
                 "recurring": recurring[:12], "explanation": "Solde observé moins les échéances connues sur 31 jours et les récurrences validées. Le budget de vie quotidien reste à déduire."}
 
+@router.get("/calendar")
+def financial_calendar(account_id: int, days: int = 60):
+    from calendar import monthrange
+    from datetime import timedelta
+    if not 1 <= days <= 366:
+        raise HTTPException(400, "Horizon compris entre 1 et 366 jours.")
+    with connection() as conn:
+        if not conn.execute("SELECT 1 FROM accounts WHERE id=? AND is_active=1 AND currency='EUR'", (account_id,)).fetchone():
+            raise HTTPException(404, "Compte actif en euros introuvable.")
+        start, end = today(), today() + timedelta(days=days)
+        events = [dict(r, source="planned") for r in conn.execute("""SELECT due_date,date(due_date) AS event_date,
+            amount_cents,label,kind FROM planned_transactions WHERE account_id=?
+            AND status IN ('planned','matched') AND due_date BETWEEN ? AND ? ORDER BY due_date,id""",
+            (account_id, start.isoformat(), end.isoformat()))]
+        for r in conn.execute("""SELECT label,amount_cents,day_of_month,frequency FROM recurring_transactions
+            WHERE account_id=? AND is_active=1 AND amount_cents<0 AND frequency='monthly'
+            AND validation_status IN ('confirmed','validated','active','accepted')""", (account_id,)):
+            month = start.replace(day=1)
+            while month <= end:
+                due = month.replace(day=min(r['day_of_month'], monthrange(month.year, month.month)[1]))
+                if start <= due <= end:
+                    events.append({"event_date": due.isoformat(), "amount_cents": r['amount_cents'],
+                                   "label": r['label'], "kind": "recurring", "source": "recurring"})
+                month = (month.replace(day=28) + timedelta(days=4)).replace(day=1)
+        events.sort(key=lambda e: (e['event_date'], e['source'], e['label']))
+        return {"start": start.isoformat(), "end": end.isoformat(), "events": events}
+
 def today():
     from datetime import datetime
     return datetime.now(ZoneInfo("Europe/Paris")).date()

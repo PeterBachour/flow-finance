@@ -141,6 +141,8 @@ let expenseKey, planKey;
 async function init(){
   const accounts=await request("/api/accounts"),categories=await request("/api/categories");
   options($("dashboardAccount"),accounts.filter(a=>a.currency==="EUR"&&a.is_active===1),"id","name");
+  options($("calendarAccount"),accounts.filter(a=>a.currency==="EUR"&&a.is_active===1),"id","name");
+  $("loadCalendar").onclick=async()=>{const out=$("calendarResult");out.textContent="Chargement…";try{const d=await request("/api/v7/calendar?account_id="+Number($("calendarAccount").value));out.textContent=d.events.length?d.events.map(e=>e.event_date+" · "+euros(e.amount_cents)+" · "+e.label+" ("+e.source+")").join("\n"):"Aucune échéance connue.";}catch(e){out.textContent=e.message;}};
   $("loadDashboard").onclick=async()=>{
     const out=$("dashboardResult"); out.textContent="Chargement…";
     try { const d=await request("/api/v7/dashboard?account_id="+Number($("dashboardAccount").value));
