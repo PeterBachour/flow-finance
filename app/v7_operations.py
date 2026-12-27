@@ -10,6 +10,32 @@ from . import db
 
 router = APIRouter(prefix="/api/v7", tags=["V7 local"])
 
+@router.get("/dashboard")
+def decision_dashboard(account_id: int):
+    """Small, explainable read-only cockpit for one active EUR account."""
+    from datetime import timedelta
+    with connection() as conn:
+        account = conn.execute("""SELECT id,name,current_balance_cents,balance_as_of
+            FROM accounts WHERE id=? AND is_active=1 AND currency='EUR'""", (account_id,)).fetchone()
+        if not account:
+            raise HTTPException(404, "Compte actif en euros introuvable.")
+        as_of = today()
+        end = as_of + timedelta(days=31)
+        planned = [dict(r) for r in conn.execute("""SELECT due_date,amount_cents,label,kind
+            FROM planned_transactions WHERE account_id=? AND status IN ('planned','matched')
+            AND due_date BETWEEN ? AND ? ORDER BY due_date,id""", (account_id,as_of.isoformat(),end.isoformat()))]
+        recurring = [dict(r) for r in conn.execute("""SELECT label,amount_cents,day_of_month
+            FROM recurring_transactions WHERE account_id=? AND is_active=1 AND amount_cents<0
+            AND validation_status IN ('confirmed','validated','active','accepted')""", (account_id,))]
+        horizon_debits = sum(-r['amount_cents'] for r in planned if r['amount_cents'] < 0)
+        horizon_debits += sum(-r['amount_cents'] for r in recurring)
+        balance = int(account['current_balance_cents'] or 0)
+        return {"as_of": as_of.isoformat(), "account": dict(account),
+                "available_before_living_cents": balance-horizon_debits,
+                "balance_cents": balance, "planned_count": len(planned),
+                "planned": planned[:12], "recurring_monthly_cents": sum(-r['amount_cents'] for r in recurring),
+                "recurring": recurring[:12], "explanation": "Solde observé moins les échéances connues sur 31 jours et les récurrences validées. Le budget de vie quotidien reste à déduire."}
+
 def today():
     from datetime import datetime
     return datetime.now(ZoneInfo("Europe/Paris")).date()

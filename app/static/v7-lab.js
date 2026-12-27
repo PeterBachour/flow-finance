@@ -140,6 +140,16 @@ function initAllocation(project,accounts){
 let expenseKey, planKey;
 async function init(){
   const accounts=await request("/api/accounts"),categories=await request("/api/categories");
+  options($("dashboardAccount"),accounts.filter(a=>a.currency==="EUR"&&a.is_active===1),"id","name");
+  $("loadDashboard").onclick=async()=>{
+    const out=$("dashboardResult"); out.textContent="Chargement…";
+    try { const d=await request("/api/v7/dashboard?account_id="+Number($("dashboardAccount").value));
+      out.textContent=["Solde observé : "+euros(d.balance_cents),
+        "Disponible avant budget de vie : "+euros(d.available_before_living_cents),
+        "Sorties prévues sur 31 jours : "+euros(d.planned.reduce((s,r)=>s+Math.max(0,-r.amount_cents),0)),
+        "Récurrences validées : "+euros(d.recurring_monthly_cents),d.explanation].join("\n");
+    } catch(e) { out.textContent=e.message; }
+  };
   options($("account"),accounts,"id","name");options($("balanceAccount"),accounts,"id","name");options($("expenseAccount"),accounts,"id","name");options($("planAccount"),accounts,"id","name");options($("editAccount"),accounts,"id","name");options($("editCategory"),categories,"name","name");options($("importAccount"),accounts,"id","name");options($("reviewCategory"),categories,"name","name");options($("category"),categories,"name","name");
   async function loadManual(){ $("manualId").replaceChildren(new Option("Aucune revue manuelle",""));$("manualDue").value="";$("manualEnded").checked=false;
     const rows=await request("/api/v7/manual-recurrence?account_id="+Number($("account").value));
