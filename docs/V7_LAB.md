@@ -79,3 +79,11 @@ Le test d'intégration couvre l'analyse et la validation d'un CSV fictif, deux
 mouvements à revoir, l'empreinte périmée, la répétition de requêtes et la
 conservation du solde. Une fiche de paie réelle, la validation de la base réelle
 et les parcours tactiles ne sont pas certifiés.
+
+### Revue mensuelle manuelle
+Si la projection bloque sur la mensualité manuelle identifiée à l'étape 10,
+sélectionner la série de débit du compte et renseigner la première échéance
+restant due (mois actuel ou suivant) ou confirmer sa fin sans impayé. Le
+choix est strictement limité à la projection et n'écrit pas dans SQLite ;
+les autres incohérences restent bloquantes. La projection rejette aussi
+désormais les mouvements comptabilisés datés dans le futur.

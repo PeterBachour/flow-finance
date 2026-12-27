@@ -211,6 +211,8 @@ def _snapshot(conn, *, account_id, as_of, daily_cents, reconciled, covered_until
     if len(accounts) != 1 or accounts[0]["id"] != account_id:
         raise ReviewRequired("account_scope")
     account = accounts[0]
+    if conn.execute("SELECT 1 FROM transactions WHERE account_id=? AND status='confirmed' AND booking_date>? LIMIT 1", (account_id, as_of.isoformat())).fetchone():
+        raise ReviewRequired("future_posting")
     if account["currency"] != "EUR":
         raise ReviewRequired("unsupported_currency")
     s = Snapshot(
@@ -421,7 +423,8 @@ def _compare(conn, snapshot):
 
 def compare_database(path: Path, *, account_id: int, as_of: date, daily_cents: int,
                      reconciled: bool = False, covered_until: date | None = None,
-                     distinct_plans: tuple[tuple[int, ...], ...] = ()) -> dict:
+                     distinct_plans: tuple[tuple[int, ...], ...] = (),
+                     manual: tuple[int, date | None] | None = None) -> dict:
     """Compare one consistent read of an existing SQLite file, with explicit evidence."""
     uri = path.resolve(strict=True).as_uri() + "?mode=ro"
     with closing(sqlite3.connect(uri, uri=True, timeout=2)) as conn:
@@ -429,10 +432,22 @@ def compare_database(path: Path, *, account_id: int, as_of: date, daily_cents: i
         conn.execute("PRAGMA query_only=ON")
         conn.execute("BEGIN")
         try:
+            if manual is not None:
+                rows = conn.execute("""SELECT id FROM recurring_transactions WHERE account_id=?
+                    AND is_active=1 AND amount_cents<0 AND lower(detection_status)='manual'""",
+                    (account_id,)).fetchall()
+                if len(rows) != 1 or rows[0]["id"] != manual[0]:
+                    raise ReviewRequired("manual_review_unavailable")
+                if manual[1] is not None:
+                    offset = (manual[1].year-as_of.year)*12 + manual[1].month-as_of.month
+                    if offset not in (0,1):
+                        raise ReviewRequired("invalid_manual_date")
             snapshot = _snapshot(conn, account_id=account_id, as_of=as_of,
                                  daily_cents=daily_cents, reconciled=reconciled,
-                                 covered_until=covered_until, distinct_plans=distinct_plans)
+                                 covered_until=covered_until, distinct_plans=distinct_plans, manual=manual)
             report = _compare(conn, snapshot)
+            if manual is not None:
+                report["assumptions"]["manual_recurrence_session_only"] = {"id": manual[0], "first_due": manual[1].isoformat() if manual[1] else None}
             if distinct_plans:
                 report["assumptions"]["distinct_plans"] = [sorted(g) for g in distinct_plans]
             return report

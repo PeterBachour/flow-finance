@@ -20,6 +20,9 @@ class Review(BaseModel):
     covered_until: date
     reconciled: StrictBool
     calendar_verified: StrictBool
+    manual_id: int | None = Field(default=None, gt=0)
+    manual_first_due: date | None = None
+    manual_ended: StrictBool = False
 
 @router.post("/projection")
 def projection(payload: Review):
@@ -27,9 +30,16 @@ def projection(payload: Review):
         return {"status": "unreconciled"}
     if not payload.calendar_verified:
         return {"status": "incomplete_calendar"}
+    review = None
+    if payload.manual_id is not None:
+        if payload.manual_ended == (payload.manual_first_due is not None):
+            raise HTTPException(400, "Indiquer la première échéance ou confirmer la fin, pas les deux.")
+        review = (payload.manual_id, payload.manual_first_due)
+    elif payload.manual_first_due is not None or payload.manual_ended:
+        raise HTTPException(400, "Identifier la mensualité manuelle.")
     return compare_database(db.DB_PATH, account_id=payload.account_id, as_of=today(),
                             daily_cents=payload.daily_cents, reconciled=True,
-                            covered_until=payload.covered_until)
+                            covered_until=payload.covered_until, manual=review)
 
 class Expense(BaseModel):
     account_id: int = Field(gt=0)
@@ -164,3 +174,13 @@ def review_selection(payload: ReviewSelection):
         conn.execute(f"UPDATE transaction_import_meta SET review_status='accepted' WHERE transaction_id IN ({placeholders})",ids)
         refresh_review_counts(conn)
         return {"status": "reviewed", "count": len(ids)}
+
+@router.get("/manual-recurrence")
+def manual_recurrences(account_id: int = 0):
+    with connection() as conn:
+        return [dict(row) for row in conn.execute(
+            """SELECT id,label,amount_cents,day_of_month FROM recurring_transactions
+               WHERE account_id=? AND is_active=1 AND amount_cents<0
+               AND frequency='monthly' AND lower(detection_status)='manual'
+               AND lower(COALESCE(source_type,'')) NOT IN ('history','auto','detected') ORDER BY id""",
+            (account_id,))]

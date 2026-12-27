@@ -339,6 +339,23 @@ class SQLiteCashflowTests(unittest.TestCase):
                 prompt.assert_not_called()
         return result
 
+    def test_operational_manual_review_is_session_only(self):
+        self.recurring("Synthetic debit", -12345, 1, kind="transfer")
+        self.db.execute("UPDATE recurring_transactions SET detection_status='manual'")
+        row_id = self.db.execute("SELECT id FROM recurring_transactions").fetchone()[0]
+        self.assertEqual(self.report()["status"], "unverified_recurrence")
+        result = self.report(manual=(row_id, date(2027, 1, 1)))
+        self.assertEqual(result["status"], "available", result)
+        self.assertEqual(result["v7"]["outflows_by_kind_cents"]["transfer"], 12345)
+        self.assertEqual(self.report(manual=(row_id, date(2027, 3, 1)))["status"], "invalid_manual_date")
+        self.assertEqual(self.report(manual=(row_id+100, None))["status"], "manual_review_unavailable")
+        self.assertEqual(self.db.execute("SELECT detection_status FROM recurring_transactions").fetchone()[0], "manual")
+        self.assertEqual(self.report()["status"], "unverified_recurrence")
+
+    def test_future_posting_blocks_operational_projection(self):
+        self.db.execute("INSERT INTO transactions(account_id,booking_date,amount_cents,label) VALUES(1,'2027-01-02',-1000,'Test future')")
+        self.assertEqual(self.report()["status"], "future_posting")
+
     def test_manual_schedule_remains_unverified_by_default(self):
         backup = self.manual_copy()
         with patch.object(replay, "_read_observation") as prompt:
