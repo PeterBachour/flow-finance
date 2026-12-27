@@ -244,18 +244,51 @@ async function init(){
     try{await request("/api/imports/bulk/"+id+"/commit",{});batch=undefined;$("importResult").textContent="Lot validé sur la copie.";invalidate();}
     catch(e){$("importResult").textContent=e.message; batch=undefined;}
   });
+  let inboxVersion=0,selectionVersion=0;
   $("loadInbox").addEventListener("click",async()=>{
+    const version=++inboxVersion;
+    selectionVersion++;
+    const suggestions=$("suggestions");
+    suggestions.replaceChildren();
     review=undefined;$("commitReview").disabled=true;$("pending").replaceChildren();
     try {const rows=await request("/api/imports/inbox?limit=100");
+    if(version!==inboxVersion)return;
     for(const row of rows){const label=document.createElement("label"),box=document.createElement("input");box.type="checkbox";box.value=row.id;label.append(box,document.createTextNode(" "+row.booking_date+" · "+row.label+" · "+euros(row.amount_cents)));$("pending").append(label);}
-    if(!rows.length)$("pending").textContent="Aucun mouvement en attente.";
+    if(!rows.length){$("pending").textContent="Aucun mouvement en attente.";return;}
+    try{
+      const hints=await request("/api/v7/review-suggestions",{ids:rows.map(r=>Number(r.id))});
+      if(version!==inboxVersion)return;
+      const groups=new Map();
+      for(const hint of hints){
+        if(!groups.has(hint.category))groups.set(hint.category,new Set());
+        groups.get(hint.category).add(hint.id);
+        const box=$("pending").querySelector('input[value="'+hint.id+'"]');
+        if(box)box.parentElement.append(document.createTextNode(" · "+hint.category+" ? ("+hint.days+" jours validés)"));
+      }
+      if(groups.size)suggestions.textContent="Suggestions par libellé et compte. Chaque bouton remplace la sélection.";
+      for(const [category,ids] of groups){
+        const button=document.createElement("button");
+        button.type="button";
+        button.textContent="Sélectionner "+category+" ("+ids.size+")";
+        button.onclick=()=>{
+          for(const input of $("pending").querySelectorAll("input"))input.checked=ids.has(Number(input.value));
+          $("reviewCategory").value=category;
+          $("reviewType").value="expense";
+          $("classify").dispatchEvent(new Event("input"));
+          $("classifyResult").textContent="Vérifie les lignes puis prévisualise la sélection.";
+        };
+        suggestions.append(button);
+      }
+    }catch{if(version===inboxVersion)suggestions.textContent="Suggestions indisponibles. Classement manuel possible.";}
     }catch(e){$("classifyResult").textContent=e.message;}
   });
-  $("classify").addEventListener("input",()=>{review=undefined;$("commitReview").disabled=true;});
+  $("classify").addEventListener("input",()=>{selectionVersion++;review=undefined;$("commitReview").disabled=true;});
   protect($("classify"),$("classifyResult"),async()=>{
     review=undefined;$("commitReview").disabled=true;
     const payload={ids:[...$("pending").querySelectorAll("input:checked")].map(x=>Number(x.value)),category:$("reviewCategory").value,transaction_type:$("reviewType").value};
+    const version=++selectionVersion;
     const r=await request("/api/v7/review-selection",payload);
+    if(version!==selectionVersion)return;
     review={...payload,fingerprint:r.fingerprint};
     $("classifyResult").textContent=r.rows.map(x=>x.booking_date+" · "+x.label+" · "+euros(x.amount_cents)).join("\n")+"\nNouvelle catégorie : "+payload.category;
     $("commitReview").disabled=false;

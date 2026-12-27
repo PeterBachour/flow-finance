@@ -1,5 +1,5 @@
 /* Only the V7 lab shell. Never cache requests containing financial data. */
-const CACHE = "flow-v7-lab-shell-4";
+const CACHE = "flow-v7-lab-shell-5";
 const SHELL = ["/v7/", "/static/v7-lab.js", "/v7/manifest.webmanifest"];
 self.addEventListener("install", event => event.waitUntil(caches.open(CACHE).then(cache => cache.addAll(SHELL))));
 self.addEventListener("activate", event => event.waitUntil(caches.keys().then(keys => Promise.all(keys.filter(k=>k.startsWith("flow-v7-lab-shell-")&&k!==CACHE).map(k=>caches.delete(k)))) ));

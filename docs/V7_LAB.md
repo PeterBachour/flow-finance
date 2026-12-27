@@ -190,3 +190,11 @@ Test du calcul depuis la racine du dépôt avec `node tests/v7_allocation.cjs`.
 Lancer la détection dans le laboratoire. Vérifier les deux comptes, les dates, les libellés et les montants avant de confirmer chaque paire. Deux comptes actifs en euros, des montants opposés au centime, un indice de virement de chaque côté et un écart maximal de trois jours sont nécessaires. Seules les écritures confirmées encore à examiner ou déjà identifiées comme internes sont candidates. Une correspondance multiple dans un sens ou dans l'autre reste en revue.
 
 La confirmation revérifie la proposition sous verrou et relie les écritures sans modifier les soldes. En cas de conflit, relancer la détection. Aucun ordre bancaire. Test isolé avec `python3 -m unittest discover -s tests -p test_v7_transfers.py`.
+
+### Suggestions de classement sur la copie
+
+Dans la revue, charger les 100 premières opérations en attente. Une suggestion apparaît pour une dépense sur un compte actif en euros après deux dates distinctes de validation concordante dans cette version du laboratoire. Le libellé doit être identique hors casse et espaces, avec au moins quatre caractères. Les chiffres restent significatifs. Une contradiction parmi les exemples retenus bloque la suggestion. Les indices de virement, crédits et catégories patrimoniales sont écartés.
+
+Le bouton par catégorie remplace la sélection parmi les lignes affichées. Vérifier les lignes, prévisualiser puis confirmer. Aucun classement au chargement. Les décisions automatiques des imports et les anciennes validations sans preuve explicite sont ignorées. La table v7_review_examples associe empreinte d'import, catégorie et nature dans la copie uniquement. Repartir d'une copie neuve efface cet apprentissage.
+
+Tests avec `python3 -m unittest discover -s tests -p test_v7_learning.py`.

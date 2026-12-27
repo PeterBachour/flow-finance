@@ -172,6 +172,11 @@ def review_selection(payload: ReviewSelection):
         conn.execute(f"UPDATE transactions SET category=?,transaction_type=?,is_internal_transfer=? WHERE id IN ({placeholders})",
                      (payload.category,payload.transaction_type,int(payload.transaction_type=="transfer"),*ids))
         conn.execute(f"UPDATE transaction_import_meta SET review_status='accepted' WHERE transaction_id IN ({placeholders})",ids)
+        conn.execute("""CREATE TABLE IF NOT EXISTS v7_review_examples(
+            fingerprint TEXT PRIMARY KEY, category TEXT NOT NULL, kind TEXT NOT NULL)""")
+        conn.executemany("""INSERT OR REPLACE INTO v7_review_examples
+            SELECT fingerprint,?,? FROM transaction_import_meta WHERE transaction_id=?""",
+            [(payload.category, payload.transaction_type, i) for i in ids])
         refresh_review_counts(conn)
         return {"status": "reviewed", "count": len(ids)}
 
@@ -273,3 +278,60 @@ def correct_expense(transaction_id: int, payload: ExpenseCorrection):
         conn.execute("INSERT INTO activity_log(event_type,title,details,entity_type,entity_id) VALUES(?,?,?,?,?)",
                      ("movement_edit","Dépense V7 corrigée","Correction vérifiée, solde observé inchangé","transaction",str(transaction_id)))
         return {"status":"corrected","id":transaction_id}
+
+
+class SuggestionRequest(BaseModel):
+    ids: list[StrictInt] = Field(min_length=1, max_length=100)
+
+
+@router.post("/review-suggestions")
+def review_suggestions(payload: SuggestionRequest):
+    """Read-only. Never train from automatic import decisions."""
+    from collections import defaultdict
+    from .transfer_intelligence import _looks_like_transfer
+
+    def key(row):
+        return row["account_id"], " ".join(row["label"].casefold().split())
+
+    with connection() as conn:
+        conn.execute("BEGIN")
+        if not conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='v7_review_examples'").fetchone():
+            return []
+        marks = ",".join("?" for _ in payload.ids)
+        rows = conn.execute(f"""
+            SELECT t.id,t.account_id,t.label,t.booking_date,t.transaction_type,t.category,
+                   t.is_internal_transfer,t.destination_account_id,t.transfer_pair_id,
+                   m.review_status,e.category AS chosen,e.kind,c.is_active
+            FROM transactions t JOIN transaction_import_meta m ON m.transaction_id=t.id
+            JOIN accounts a ON a.id=t.account_id
+            LEFT JOIN v7_review_examples e ON e.fingerprint=m.fingerprint
+            LEFT JOIN categories c ON c.name=e.category
+            WHERE t.status='confirmed' AND t.amount_cents<0 AND t.exclude_from_analytics=0
+              AND a.is_active=1 AND a.currency='EUR'
+              AND ((m.review_status='accepted' AND e.fingerprint IS NOT NULL)
+                OR (m.review_status='needs_review' AND t.id IN ({marks})))
+        """, payload.ids)
+        history = defaultdict(set)
+        dates = defaultdict(set)
+        pending = []
+        for row in rows:
+            k = key(row)
+            if len(k[1]) < 4 or _looks_like_transfer(row["label"]):
+                continue
+            eligible = (row["transaction_type"] == "expense" and not row["is_internal_transfer"]
+                        and row["destination_account_id"] is None and row["transfer_pair_id"] is None
+                        and row["category"] not in {"Épargne", "Investissement", "Transfert interne",
+                                                    "Remboursement", "Salaire"})
+            if row["review_status"] == "needs_review":
+                if eligible:
+                    pending.append((row["id"], k))
+                continue
+            valid = (eligible and row["is_active"] and row["kind"] == "expense"
+                     and row["category"] == row["chosen"])
+            history[k].add(row["chosen"] if valid else None)
+            try:
+                dates[k].add(date.fromisoformat(row["booking_date"]))
+            except (TypeError, ValueError):
+                history[k].add(None)
+        return [{"id": i, "category": next(iter(history[k])), "days": len(dates[k])}
+                for i, k in pending if len(dates[k]) >= 2 and len(history[k]) == 1 and None not in history[k]]
