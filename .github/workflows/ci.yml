@@ -2,7 +2,7 @@ name: Flow Finance CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, feat/v7-cashflow-core]
   pull_request:
     branches: [main, feature/v7-recurring-foundation, feat/month-recurring-details, feat/month-close-explanation, fix/home-certified-availability, feat/goal-progress-clarity, fix/month-navigation-races, feat/month-category-breakdown, feat/movement-selection-summary, feat/quality-workbench-entrypoint, feat/month-category-drilldown, feat/merchant-group-suggestions, feat/safe-merchant-category-prefill]
   workflow_dispatch:
@@ -131,3 +131,16 @@ jobs:
           start_and_probe candidate restart
           run_once restore restore
           start_and_probe rollback rollback
+
+          # The private rehearsal builds from local Git objects. Reuse the pinned shallow checkout.
+          git fetch --no-tags --depth=1 .ci-v6 HEAD
+          echo "::group::Anonymize synthetic V6 backup and rehearse Compose migration and rollback"
+          "${compose[@]}" run --rm -T --no-deps --entrypoint python restore -c '
+          import hashlib, sys
+          from pathlib import Path
+          backup, = Path("/backup").glob("flow-*.db")
+          data = backup.read_bytes()
+          assert hashlib.sha256(data).hexdigest() == Path("/backup/sha256").read_text()
+          sys.stdout.buffer.write(data)
+          ' | python -u -m tests.compose_anonymization --apply
+          echo "::endgroup::"

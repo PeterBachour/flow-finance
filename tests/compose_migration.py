@@ -50,6 +50,9 @@ def seed():
             INSERT INTO financial_goals(name,target_cents) VALUES ('Synthetic goal',50000);
             INSERT INTO imports(account_id,filename,source_type,status)
             VALUES (1,'synthetic.csv','csv','completed');
+            INSERT INTO transaction_import_meta(transaction_id,import_id,fingerprint,normalized_label,raw_payload)
+            VALUES (1,1,'CI_PRIVATE_HASH','CI_PRIVATE_LABEL','CI_PRIVATE_PAYLOAD');
+            INSERT INTO settings(key,value) VALUES ('CI_PRIVATE_SETTING','CI_PRIVATE_VALUE');
         """)
 
 
