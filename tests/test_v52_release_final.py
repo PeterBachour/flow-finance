@@ -16,7 +16,7 @@ def _version() -> str:
 
 def test_v52_is_released_and_decision_contract_is_final():
     version = _version()
-    assert tuple(map(int, version.split('.'))) >= (5, 2, 0)
+    assert tuple(map(int, version.partition('-')[0].split('.'))) >= (5, 2, 0)
     service = (ROOT / 'app' / 'v52_decisions.py').read_text(encoding='utf-8')
     assert "'schema_version': '5.2'" in service
     assert "'schema_version': '5.2-rc'" not in service
@@ -58,5 +58,5 @@ def test_v52_release_changelog_and_assets_follow_runtime_version():
     assert release['title'].startswith('Flow V5.2')
     assert any('91 tests' in item for item in release['highlights'])
     assert f"const VERSION='{version}'" in sw
-    asset_versions = re.findall(r'\?v=([0-9]+\.[0-9]+\.[0-9]+)', html)
+    asset_versions = re.findall(r'\?v=([0-9]+\.[0-9]+\.[0-9]+(?:-rc\.[0-9]+)?)', html)
     assert asset_versions and set(asset_versions) == {version}

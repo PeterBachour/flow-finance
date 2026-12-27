@@ -81,7 +81,7 @@ function initAllocation(project,accounts){
         row.loaded=a;
         name.value=a.name;
         balance.value=(a.current_balance_cents/100).toFixed(2).replace(".",",");
-        info.textContent="Solde Flow du "+a.balance_as_of+" · copie de test";
+        info.textContent="Solde Flow du "+a.balance_as_of;
       }catch(err){if(sequence===current)info.textContent=err.message;}
     };
     row.querySelector("button").onclick=()=>{row.remove();clear();};
@@ -276,7 +276,7 @@ async function init(){
   });
   $("commitImport").addEventListener("click",async()=>{
     if(!batch)return;const id=batch;$("commitImport").disabled=true;
-    try{await request("/api/imports/bulk/"+id+"/commit",{});batch=undefined;$("importResult").textContent="Lot validé sur la copie.";invalidate();}
+    try{await request("/api/imports/bulk/"+id+"/commit",{});batch=undefined;$("importResult").textContent="Lot validé.";invalidate();}
     catch(e){$("importResult").textContent=e.message; batch=undefined;}
   });
   let inboxVersion=0,selectionVersion=0;
@@ -378,4 +378,8 @@ protect($("scenario"),$("scenarioResult"),async()=>{
 });
 $("baseline").addEventListener("click",()=>{scenarioBaseline=scenarioCurrent;$("comparison").textContent="Référence conservée dans cette page seulement. Modifie les phases pour comparer.";});
 init().catch(err=>{$("result").textContent="Connexion locale nécessaire : "+err.message;});
-if ("serviceWorker" in navigator && window.isSecureContext) navigator.serviceWorker.register("/v7/sw.js",{scope:"/v7/"}).catch(()=>{});
+if ("serviceWorker" in navigator && window.isSecureContext) {
+  const lab = document.documentElement.dataset.lab === "true";
+  navigator.serviceWorker.register(lab ? "/v7/sw.js" : "/sw.js",
+    {scope:lab ? "/v7/" : "/", updateViaCache:"none"}).catch(()=>{});
+}

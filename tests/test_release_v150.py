@@ -9,7 +9,7 @@ STATIC = ROOT / 'app' / 'static'
 
 
 def test_release_version_is_aligned():
-    assert tuple(map(int, VERSION.split('.'))) >= (4, 0, 0)
+    assert tuple(map(int, VERSION.partition('-')[0].split('.'))) >= (4, 0, 0)
     sw = (STATIC / 'sw.js').read_text()
     assert f"const VERSION='{VERSION}'" in sw
     assert "flow-v${VERSION}" in sw

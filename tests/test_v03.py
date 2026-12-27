@@ -5,7 +5,7 @@ from app.version import VERSION
 
 
 def test_release_version_keeps_v03_compatibility():
-    assert tuple(map(int, VERSION.split('.'))) >= (0, 3, 0)
+    assert tuple(map(int, VERSION.partition('-')[0].split('.'))) >= (0, 3, 0)
 
 
 def test_update_disabled_without_helper(monkeypatch, tmp_path: Path):

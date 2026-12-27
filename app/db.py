@@ -1,6 +1,6 @@
 import os
 import sqlite3
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from pathlib import Path
 
 DB_PATH = Path(os.getenv("FLOW_DB_PATH", "data/flow.db"))
@@ -256,7 +256,7 @@ def _migrate_columns(conn: sqlite3.Connection) -> None:
 
 def init_db() -> None:
     DB_PATH.parent.mkdir(parents=True, exist_ok=True)
-    with sqlite3.connect(DB_PATH) as conn:
+    with closing(sqlite3.connect(DB_PATH)) as conn, conn:
         conn.executescript(SCHEMA)
         columns = {row[1] for row in conn.execute('PRAGMA table_info(accounts)').fetchall()}
         if 'balance_as_of' not in columns:

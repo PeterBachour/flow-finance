@@ -52,3 +52,39 @@ def test_bank_balance(database, manual, quality, end, closing, expected):
             refresh_review_counts(conn,{key})
         assert tuple(conn.execute('SELECT current_balance_cents,balance_as_of FROM accounts').fetchone()) == (
             expected, end if expected == 900 else manual)
+
+
+def test_app_boundary(database, monkeypatch):
+    from fastapi.testclient import TestClient
+    from app.main import app
+    import re
+    origin = 'https://testserver'
+    monkeypatch.setenv('FLOW_ORIGIN', origin)
+    monkeypatch.delenv('FLOW_PASSWORD', raising=False)
+    with TestClient(app, base_url=origin) as client:
+        assert client.get('/api/health').status_code == 200
+        assert client.get('/api/accounts').status_code == 503
+        monkeypatch.setenv('FLOW_PASSWORD', 'synthetic-only-password')
+        for path in ('/', '/api/accounts', '/api/v7/dashboard', '/openapi.json'):
+            assert client.get(path).status_code == 401
+        client.auth = ('flow', 'synthetic-only-password')
+        assert client.get('/', headers={'Host':'bad'}).status_code == 403
+        assert client.get('/api/accounts').headers['cache-control'] == 'no-store'
+        assert 'href="/legacy/"' in client.get('/').text
+        assert 'v4-ui.js' in client.get('/legacy/').text
+        assert client.get('/static/v7-lab.html').status_code == 404
+        worker = client.get('/sw.js').text
+        for url in re.findall("'(/[^']+)'", worker.split('];')[0]):
+            assert client.get(url).status_code == 200, url
+        path = '/api/v7/projection'
+        for headers in ({}, {'Origin':'null'}, {'Origin':origin+'.bad'}, {'Origin':'http://testserver'}):
+            assert client.post(path, headers=headers).status_code == 403
+        client.headers.update({'Origin':origin})
+        assert client.post('/api/update/check').status_code == 403
+        payload = dict(account_id=1,daily_cents=0,covered_until='2099-01-01',
+                       calendar_verified=True,reconciled=False)
+        assert client.post(path,json=payload).json()['status'] == 'unreconciled'
+        payload.update(reconciled=True,calendar_verified=False)
+        assert client.post(path,json=payload).json()['status'] == 'incomplete_calendar'
+        payload.update(calendar_verified=True)
+        assert client.post(path,json=payload).json()['status'] != 'available'

@@ -25,7 +25,8 @@ class UpdateRequest(BaseModel):
 
 
 def enabled() -> bool:
-    return os.getenv('FLOW_UPDATE_ENABLED') == '1' and MAINTENANCE.exists() and os.access(MAINTENANCE, os.W_OK)
+    # RC builds never request a switch to main.
+    return False
 
 
 def read_status() -> dict:

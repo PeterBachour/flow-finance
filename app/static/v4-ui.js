@@ -1,5 +1,5 @@
 (()=>{
-  const VERSION='6.6.10';
+  const VERSION='7.0.0-rc.1';
   const state={
     screen:'home',
     month:new Date().toISOString().slice(0,7),

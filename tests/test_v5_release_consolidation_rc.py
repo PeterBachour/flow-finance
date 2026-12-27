@@ -22,7 +22,7 @@ def test_release_candidate_version_is_aligned_across_runtime_and_assets():
     assert f"const VERSION='{version}'" in sw
     assert f"const VERSION='{version}'" in runtime
 
-    asset_versions = set(re.findall(r'\?v=([0-9]+\.[0-9]+\.[0-9]+)', html))
+    asset_versions = set(re.findall(r'\?v=([0-9]+\.[0-9]+\.[0-9]+(?:-rc\.[0-9]+)?)', html))
     assert asset_versions == {version}
 
 

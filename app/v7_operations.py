@@ -1,4 +1,4 @@
-"""Operational V7 endpoints, explicitly mounted only by the isolated lab."""
+"""Operational V7 endpoints, shared by the application and the isolated lab."""
 from datetime import date
 from zoneinfo import ZoneInfo
 from uuid import UUID
@@ -8,7 +8,7 @@ from .db import connection
 from .cashflow_v7_sqlite import compare_database
 from . import db
 
-router = APIRouter(prefix="/api/v7", tags=["V7 local"])
+router = APIRouter(prefix="/api/v7", tags=["V7"])
 
 @router.get("/dashboard")
 def decision_dashboard(account_id: int):

@@ -8,17 +8,17 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <meta name="apple-mobile-web-app-title" content="Flow">
   <title>Flow</title>
-  <link rel="manifest" href="/manifest.webmanifest?v=6.6.10">
-  <link rel="apple-touch-icon" sizes="180x180" href="/static/apple-touch-icon.png?v=6.6.10">
-  <link rel="icon" type="image/png" href="/static/icon-192.png?v=6.6.10">
-  <link rel="stylesheet" href="/static/app.css?v=6.6.10">
-  <link rel="stylesheet" href="/static/v48-operations.css?v=6.6.10">
+  <link rel="manifest" href="/manifest.webmanifest?v=7.0.0-rc.1">
+  <link rel="apple-touch-icon" sizes="180x180" href="/static/apple-touch-icon.png?v=7.0.0-rc.1">
+  <link rel="icon" type="image/png" href="/static/icon-192.png?v=7.0.0-rc.1">
+  <link rel="stylesheet" href="/static/app.css?v=7.0.0-rc.1">
+  <link rel="stylesheet" href="/static/v48-operations.css?v=7.0.0-rc.1">
 </head>
 <body>
   <div class="app-shell">
     <header class="app-header">
       <button class="brand" data-nav="home" aria-label="Accueil Flow"><span class="brand-mark" aria-hidden="true"><i></i><i></i></span><span><strong>Flow</strong><small>Décision financière</small></span></button>
-      <div class="header-actions"><button class="icon-btn" id="searchBtn" aria-label="Rechercher"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"></circle><path d="m16 16 4 4"></path></svg></button><button class="icon-btn" id="settingsBtn" aria-label="Réglages"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15.5a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7Z"></path><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.9l.1.1-2.8 2.8-.1-.1a1.7 1.7 0 0 0-1.9-.3 1.7 1.7 0 0 0-1 1.6v.2h-4V21a1.7 1.7 0 0 0-1-1.6 1.7 1.7 0 0 0-1.9.3l-.1.1L4.2 17l.1-.1a1.7 1.7 0 0 0 .3-1.9A1.7 1.7 0 0 0 3 14H2.8v-4H3a1.7 1.7 0 0 0 1.6-1 1.7 1.7 0 0 0-.3-1.9L4.2 7 7 4.2l.1.1A1.7 1.7 0 0 0 9 4.6a1.7 1.7 0 0 0 1-1.6v-.2h4V3a1.7 1.7 0 0 0 1 1.6 1.7 1.7 0 0 0 1.9-.3l.1-.1L19.8 7l-.1.1a1.7 1.7 0 0 0-.3 1.9 1.7 1.7 0 0 0 1.6 1h.2v4H21a1.7 1.7 0 0 0-1.6 1Z"></path></svg></button></div>
+      <div class="header-actions"><a href="/">V7</a><button class="icon-btn" id="searchBtn" aria-label="Rechercher"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"></circle><path d="m16 16 4 4"></path></svg></button><button class="icon-btn" id="settingsBtn" aria-label="Réglages"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15.5a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7Z"></path><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.9l.1.1-2.8 2.8-.1-.1a1.7 1.7 0 0 0-1.9-.3 1.7 1.7 0 0 0-1 1.6v.2h-4V21a1.7 1.7 0 0 0-1-1.6 1.7 1.7 0 0 0-1.9.3l-.1.1L4.2 17l.1-.1a1.7 1.7 0 0 0 .3-1.9A1.7 1.7 0 0 0 3 14H2.8v-4H3a1.7 1.7 0 0 0 1.6-1 1.7 1.7 0 0 0-.3-1.9L4.2 7 7 4.2l.1.1A1.7 1.7 0 0 0 9 4.6a1.7 1.7 0 0 0 1-1.6v-.2h4V3a1.7 1.7 0 0 0 1 1.6 1.7 1.7 0 0 0 1.9-.3l.1-.1L19.8 7l-.1.1a1.7 1.7 0 0 0-.3 1.9 1.7 1.7 0 0 0 1.6 1h.2v4H21a1.7 1.7 0 0 0-1.6 1Z"></path></svg></button></div>
     </header>
     <main id="app" class="app-content" aria-live="polite">
       <section class="screen active" data-screen="home"></section><section class="screen" data-screen="month"></section><section class="screen" data-screen="movements"></section><section class="screen" data-screen="wealth"></section><section class="screen" data-screen="recurring"></section>
@@ -30,7 +30,7 @@
   <dialog id="changelogDialog" class="sheet-dialog"><div class="sheet-panel large"><div class="sheet-handle"></div><div class="sheet-head"><div><p class="eyebrow">Historique</p><h2>Nouveautés Flow</h2></div><button class="icon-btn" data-close="changelogDialog">×</button></div><div id="changelogList" class="stack"><div class="skeleton tall"></div></div></div></dialog>
   <dialog id="editDialog" class="sheet-dialog"><div class="sheet-panel large"><div class="sheet-handle"></div><div class="sheet-head"><div><p class="eyebrow">Édition</p><h2>Modifier</h2></div><button class="icon-btn" id="closeEdit">×</button></div><div id="editBody" class="stack"></div></div></dialog>
   <dialog id="groupReviewDialog" class="sheet-dialog"><div class="sheet-panel large group-review-modal"><div class="sheet-handle"></div><div class="sheet-head"><div><p class="eyebrow">Revue groupée</p><h2>Vérifier la sélection</h2></div><button class="icon-btn" id="groupReviewCancel" aria-label="Fermer">×</button></div><div id="groupReviewBody" class="stack"></div><div class="group-preview-actions"><button class="btn secondary" id="groupReviewCancelBottom">Annuler</button><button class="btn primary" id="groupReviewConfirm">Valider la sélection</button></div></div></dialog>
-  <script src="/static/v4-ui.js?v=6.6.10" defer></script>
-  <script src="/static/v48-operations-ui.js?v=6.6.10" defer></script>
+  <script src="/static/v4-ui.js?v=7.0.0-rc.1" defer></script>
+  <script src="/static/v48-operations-ui.js?v=7.0.0-rc.1" defer></script>
 </body>
 </html>

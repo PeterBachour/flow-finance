@@ -50,6 +50,10 @@ def create_app(path: Path, *, demo: bool = False):
 
     app = FastAPI(title="Flow V7 · Laboratoire", lifespan=lifespan)
 
+    @app.get("/")
+    def legacy_home():
+        return FileResponse(Path(__file__).parent / "static" / "index.html")
+
     @app.get("/v7/")
     def page():
         return FileResponse(Path(__file__).parent / "static" / "v7-lab.html")
@@ -81,7 +85,7 @@ def create_app(path: Path, *, demo: bool = False):
     # Integrate existing tested operations, not the legacy startup/bootstrap.
     # All route connections point only at the isolated copy.
     app.router.routes.extend(r for r in legacy.router.routes if getattr(r, "path", "") not in
-                             ("/docs", "/redoc", "/openapi.json", "/docs/oauth2-redirect"))
+                             ("/", "/v7/", "/legacy/", "/docs", "/redoc", "/openapi.json", "/docs/oauth2-redirect"))
     return app
 
 def main():

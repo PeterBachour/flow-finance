@@ -15,7 +15,8 @@ from .v7_transfers import router as transfers
 from .finance import budget_status, goal_summary, month_key
 from .forecast import PlannedEvent, build_forecast
 from .safe_to_spend_explanation import build_safe_to_spend_explanation
-from .notion_import import bootstrap_if_needed
+from .security import protect
+from fastapi.responses import HTMLResponse
 from .update_routes import router as update_router
 from .version import VERSION
 from .workspace_routes import router as workspace_router
@@ -128,6 +129,7 @@ async def lifespan(_: FastAPI):
 
 
 app = FastAPI(title='Flow Finance', version=VERSION, lifespan=lifespan)
+app.middleware('http')(protect)
 app.mount('/static', StaticFiles(directory=STATIC), name='static')
 app.include_router(workspace_router)
 app.include_router(update_router)
@@ -136,6 +138,20 @@ app.include_router(transfers)
 
 
 @app.get('/')
+@app.get('/v7/')
+def home():
+    page = (STATIC / 'v7-lab.html').read_text(encoding='utf-8')
+    return HTMLResponse(page.replace('data-lab="true"', 'data-lab="false"')
+                        .replace('Flow V7 · Lab', 'Flow Finance')
+                        .replace('Laboratoire sur copie indépendante. Aucun déploiement.', f'Flow Finance · {VERSION}')
+                        .replace('/v7/manifest.webmanifest', '/manifest.webmanifest')
+                        .replace('href="/"', 'href="/legacy/"')
+                        .replace('Copie locale uniquement.', 'Import dans la base active.')
+                        .replace('sur la copie', 'dans Flow')
+                        .replace('/static/v7-lab.js', f'/static/v7-lab.js?v={VERSION}'))
+
+
+@app.get('/legacy/')
 def index():
     return FileResponse(STATIC / 'index.html')
 

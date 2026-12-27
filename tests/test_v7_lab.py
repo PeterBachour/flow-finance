@@ -89,7 +89,9 @@ def test_local_operations():
                 assert len(result.json()["points"])==36
                 assert result.json()["closing_cents"]==40000
                 with db.connection() as conn: assert conn.execute("SELECT COUNT(*) FROM transactions").fetchone()[0]==count
-            assert sqlite3.connect(path).execute("PRAGMA integrity_check").fetchone()==("ok",)
+            from contextlib import closing
+            with closing(sqlite3.connect(path)) as check:
+                assert check.execute("PRAGMA integrity_check").fetchone()==("ok",)
         """)
     subprocess.run([sys.executable,"-c",script], check=True)
 
@@ -117,17 +119,18 @@ def test_closed_backup_copy_and_restore_isolation():
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp)
             p=root/"flow-20270101-120000-000001.db"
-            with sqlite3.connect(p) as c:
+            from contextlib import closing
+            with closing(sqlite3.connect(p)) as c, c:
                 c.execute("CREATE TABLE sample (n INTEGER)")
                 c.execute("INSERT INTO sample VALUES(42)")
             before=p.read_bytes()
             trial=make_copy(p,root)
-            with sqlite3.connect(trial) as c:
+            with closing(sqlite3.connect(trial)) as c, c:
                 assert c.execute("SELECT n FROM sample").fetchone()==(42,)
                 c.execute("UPDATE sample SET n=99")
             assert p.read_bytes()==before
             restored=make_copy(p,root)
-            with sqlite3.connect(restored) as c:
+            with closing(sqlite3.connect(restored)) as c, c:
                 assert c.execute("SELECT n FROM sample").fetchone()==(42,)
                 assert c.execute("PRAGMA integrity_check").fetchone()==("ok",)
         """)

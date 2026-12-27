@@ -9,7 +9,6 @@ def initialize():
     from .imports import ensure_import_schema
     from .transfer_intelligence import ensure_transfer_schema
 
-
     db.init_db()
     with db.connection() as conn:
         ensure_v2_schema(conn)

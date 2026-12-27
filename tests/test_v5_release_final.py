@@ -24,7 +24,7 @@ def test_flow_v5_runtime_version_is_aligned_across_backend_frontend_and_pwa():
     assert f"const VERSION='{version}'" in runtime
     assert f"const VERSION='{version}'" in sw
 
-    asset_versions = re.findall(r'\?v=([0-9]+\.[0-9]+\.[0-9]+)', html)
+    asset_versions = re.findall(r'\?v=([0-9]+\.[0-9]+\.[0-9]+(?:-rc\.[0-9]+)?)', html)
     assert asset_versions
     assert set(asset_versions) == {version}
     assert f'flow-v${{VERSION}}' in sw

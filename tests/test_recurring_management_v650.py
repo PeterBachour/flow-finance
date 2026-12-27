@@ -5,9 +5,15 @@ from app.main import app
 
 
 @pytest.fixture(autouse=True)
-def no_bootstrap_data(monkeypatch):
-    # API lifespan must not mix bootstrap charges into the synthetic fixtures.
-    monkeypatch.setattr('app.main.bootstrap_if_needed', lambda: None)
+def configure_auth(monkeypatch):
+    monkeypatch.setenv('FLOW_PASSWORD', 'synthetic-only-password')
+    monkeypatch.setenv('FLOW_ORIGIN', 'https://testserver')
+
+
+def authenticated_client():
+    client = TestClient(app, base_url='https://testserver', headers={'Origin': 'https://testserver'})
+    client.auth = ('flow', 'synthetic-only-password')
+    return client
 
 
 def test_recurring_management_contract(tmp_path, monkeypatch):
@@ -20,7 +26,7 @@ def test_recurring_management_contract(tmp_path, monkeypatch):
             "INSERT INTO accounts(name,current_balance_cents) VALUES('Compte test',100000)"
         ).lastrowid
 
-    with TestClient(app) as client:
+    with authenticated_client() as client:
         created = client.post('/api/recurring', json={
             'account_id': account_id,
             'label': 'Abonnement test',
@@ -136,7 +142,7 @@ def test_recurring_month_status_matches_paid_and_remaining(tmp_path, monkeypatch
             (account_id, '2026-10-02', -1999, 'PRLV ABONNEMENT TEST', 'Loisirs'),
         )
 
-    with TestClient(app) as client:
+    with authenticated_client() as client:
         response = client.get('/api/recurring/status?month=2026-10')
         assert response.status_code == 200
         payload = response.json()
@@ -160,7 +166,7 @@ def test_recurring_can_be_paused_and_reactivated(tmp_path, monkeypatch):
             "INSERT INTO accounts(name,current_balance_cents) VALUES('Compte pause',100000)"
         ).lastrowid
 
-    with TestClient(app) as client:
+    with authenticated_client() as client:
         created = client.post('/api/recurring', json={
             'account_id': account_id,
             'label': 'Pause test',

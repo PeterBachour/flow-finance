@@ -1,6 +1,12 @@
 {
   "releases": [
     {
+      "version": "7.0.0-rc.1",
+      "date": "2026-12-27",
+      "title": "Flow V7 · Recette",
+      "highlights": ["Accueil V7 et accès V6", "Clôtures bancaires rapprochées", "Accès authentifié et cache limité aux ressources de l’interface"]
+    },
+    {
       "version": "6.6.10",
       "date": "2026-10-04",
       "title": "Flow V6.6.10 - Contrat preflight complet",
