@@ -189,13 +189,15 @@ CREATE TABLE IF NOT EXISTS notion_import_conflicts (
 INSERT OR IGNORE INTO settings(key, value) VALUES ('safety_reserve_cents', '0');
 INSERT OR IGNORE INTO settings(key, value) VALUES ('notion_last_sync_at', '');
 INSERT OR IGNORE INTO settings(key, value) VALUES ('notion_source_revision', '');
-INSERT OR IGNORE INTO categories(name, group_name, budget_mode) VALUES
+WITH defaults(name, group_name, budget_mode) AS (VALUES
 ('Salaire','income','tracking_only'),('Remboursement','off_budget','tracking_only'),
 ('Logement','obligatory','reserved'),('Transport','obligatory','reserved'),('Télécom','obligatory','reserved'),
 ('Assurances','obligatory','reserved'),('Crédits','obligatory','reserved'),('Impôts','obligatory','reserved'),
 ('Alimentation','life','reserved'),('Restaurants','life','limit'),('Shopping','life','limit'),('Loisirs','life','limit'),
 ('Santé','life','tracking_only'),('Épargne','wealth','tracking_only'),('Investissement','wealth','tracking_only'),
-('Transfert interne','off_budget','tracking_only'),('Frais professionnel remboursé','off_budget','tracking_only');
+('Transfert interne','off_budget','tracking_only'),('Frais professionnel remboursé','off_budget','tracking_only'))
+INSERT INTO categories(name, group_name, budget_mode)
+SELECT * FROM defaults d WHERE NOT EXISTS (SELECT 1 FROM categories c WHERE c.name=d.name);
 """
 
 PROVENANCE_COLUMNS = {

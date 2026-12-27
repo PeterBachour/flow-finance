@@ -8,7 +8,10 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from .db import connection, init_db
+from .db import connection
+from .startup import initialize
+from .v7_operations import router as operations
+from .v7_transfers import router as transfers
 from .finance import budget_status, goal_summary, month_key
 from .forecast import PlannedEvent, build_forecast
 from .safe_to_spend_explanation import build_safe_to_spend_explanation
@@ -120,8 +123,7 @@ class SimulationIn(BaseModel):
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
-    init_db()
-    bootstrap_if_needed()
+    initialize()
     yield
 
 
@@ -129,6 +131,8 @@ app = FastAPI(title='Flow Finance', version=VERSION, lifespan=lifespan)
 app.mount('/static', StaticFiles(directory=STATIC), name='static')
 app.include_router(workspace_router)
 app.include_router(update_router)
+app.include_router(operations)
+app.include_router(transfers)
 
 
 @app.get('/')

@@ -35,24 +35,12 @@ def create_app(path: Path, *, demo: bool = False):
     from fastapi import FastAPI, Request
     from fastapi.responses import FileResponse, JSONResponse
     from .main import app as legacy
-    from .v2_migrations import ensure_v2_schema
-    from .v36_migrations import ensure_v36_schema
-    from .financial_routes import _ensure_recurring_intelligence_schema
-    from .v7_operations import router
-    from .v7_transfers import router as transfer_router
-    from .imports import ensure_import_schema
-    from .transfer_intelligence import ensure_transfer_schema
+    from .startup import initialize
 
     @asynccontextmanager
     async def lifespan(app):
-        db.init_db()
+        initialize()
         with db.connection() as conn:
-            ensure_v2_schema(conn)
-            ensure_v36_schema(conn)
-            ensure_import_schema(conn)
-            ensure_transfer_schema(conn)
-            _ensure_recurring_intelligence_schema(conn)
-            conn.execute("INSERT OR IGNORE INTO settings(key,value) VALUES('safety_reserve_cents','0')")
             if demo:
                 from .v7_operations import today
                 if conn.execute("SELECT 1 FROM accounts LIMIT 1").fetchone():
@@ -61,8 +49,6 @@ def create_app(path: Path, *, demo: bool = False):
         yield
 
     app = FastAPI(title="Flow V7 · Laboratoire", lifespan=lifespan)
-    app.include_router(router)
-    app.include_router(transfer_router)
 
     @app.get("/v7/")
     def page():

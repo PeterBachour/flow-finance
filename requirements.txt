@@ -5,3 +5,4 @@ pytest==8.4.1
 httpx==0.28.1
 pypdf==6.0.0
 python-multipart==0.0.20
+tzdata==2025.2
