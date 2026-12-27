@@ -3,6 +3,7 @@ import json
 import io
 import sqlite3
 import tempfile
+import sys
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from datetime import date
@@ -260,7 +261,8 @@ class SQLiteCashflowTests(unittest.TestCase):
             self.assertEqual(preview_ui.main(args + ["--apply"]), 0)
         self.assertEqual(json.loads(output.getvalue())["preview"], "created")
         self.assertNotIn(str(path), output.getvalue())
-        self.assertEqual(path.stat().st_mode & 0o077, 0)
+        if sys.platform != 'win32':
+            self.assertEqual(path.stat().st_mode & 0o077, 0)
         before = path.read_bytes()
         with redirect_stdout(io.StringIO()) as output:
             self.assertEqual(preview_ui.main(args + ["--apply"]), 1)

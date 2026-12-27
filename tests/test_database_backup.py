@@ -1,6 +1,6 @@
 import sqlite3
 from pathlib import Path
-from pathlib import Path
+import os
 
 from maintenance.backup_flow_database import create_backup, main
 
@@ -35,7 +35,8 @@ def test_apply_creates_private_integrity_checked_backup_without_changing_source(
     assert result['status'] == 'created'
     assert result['integrity'] == 'ok'
     assert backup.is_file()
-    assert backup.stat().st_mode & 0o777 == 0o600
+    if os.name == 'posix':
+        assert backup.stat().st_mode & 0o777 == 0o600
 
     with sqlite3.connect(backup) as conn:
         assert conn.execute('PRAGMA integrity_check').fetchone()[0] == 'ok'

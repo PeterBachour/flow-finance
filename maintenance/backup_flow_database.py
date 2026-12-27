@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+from contextlib import closing
 from datetime import datetime
 import os
 from pathlib import Path
@@ -47,15 +48,19 @@ def create_backup(database: Path, backup_dir: Path, *, apply: bool = False) -> d
             delete=False,
         ) as temp_file:
             temp_path = Path(temp_file.name)
-        with sqlite3.connect(source_uri, uri=True, timeout=30) as source_conn:
-            with sqlite3.connect(temp_path, timeout=30) as backup_conn:
+        with closing(sqlite3.connect(source_uri, uri=True, timeout=30)) as source_conn:
+            with closing(sqlite3.connect(temp_path, timeout=30)) as backup_conn:
                 source_conn.backup(backup_conn, pages=256, sleep=0.01)
                 integrity = backup_conn.execute('PRAGMA integrity_check').fetchone()[0]
                 if integrity != 'ok':
                     raise sqlite3.DatabaseError(f'Backup integrity check failed: {integrity}')
         os.chmod(temp_path, 0o600)
-        os.link(temp_path, destination)
-        temp_path.unlink()
+        if os.name == 'nt':
+            # Windows rename is exclusive and publishes within the same directory.
+            os.rename(temp_path, destination)
+        else:
+            os.link(temp_path, destination)
+            temp_path.unlink()
         temp_path = None
         return {
             'status': 'created',
