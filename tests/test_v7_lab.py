@@ -45,6 +45,14 @@ def test_local_operations():
                 assert client.post("/api/v7/expenses",headers=headers,json={**expense,"amount_cents":501}).status_code==409
                 assert client.post("/api/v7/expenses",headers=headers,json={**expense,"posted_confirmed":False}).status_code==400
                 assert client.get("/api/accounts").json()[0]["current_balance_cents"]==100000
+                editable=client.get("/api/v7/expenses?account_id=1").json()[0]
+                current=client.get("/api/v7/expenses/"+str(editable["id"])).json()
+                corrected=dict(amount_cents=501,label="Corrected",category="Alimentation",booking_date=day.isoformat(),revision=current["revision"],confirmed=True)
+                url="/api/v7/expenses/"+str(editable["id"])
+                assert client.patch(url,headers=headers,json={**corrected,"confirmed":False}).status_code==400
+                assert client.patch(url,headers=headers,json=corrected).json()["status"]=="corrected"
+                assert client.patch(url,headers=headers,json=corrected).status_code==409
+                assert client.get("/api/accounts").json()[0]["current_balance_cents"]==100000
                 observation=dict(account_id=1,balance_cents=99500,bank_date=day.isoformat(),bank_confirmed=True)
                 assert client.post("/api/v7/balance",headers=headers,json={**observation,"bank_confirmed":False}).status_code==400
                 assert client.post("/api/v7/balance",headers=headers,json=observation).status_code==200

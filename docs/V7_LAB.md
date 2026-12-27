@@ -102,3 +102,57 @@ Le point bas mensuel suppose les débits avant tous crédits : prudent mais
 pas une prévision quotidienne. Une comparaison en mémoire est disponible
 entre deux scénarios de même horizon. Actualiser les hypothèses avant de
 prendre une décision réelle. Aucune sauvegarde de scénario dans le registre.
+
+## Recette navigateur et décision de mise en service
+
+Pour reproduire la recette automatisée sur un **nouveau compte fictif**
+(lancer le serveur et le test sur la même machine) :
+
+```sh
+python3 -m app.v7_lab --demo
+# autre terminal : Playwright et Chromium installés localement
+node tests/v7_lab_browser.cjs
+# ou CHROMIUM_EXECUTABLE=/chemin/chromium node tests/v7_lab_browser.cjs
+```
+
+Le test vérifie la projection, le solde, la dépense, le flux d'épargne, le
+staging de relevé CSV, la revue groupée et le comparatif de scénario sur
+36 mois. Il contrôle le débordement horizontal à six tailles et vérifie
+que le cache PWA ne contient pas de réponse API. Cette recette utilise sa
+propre base fictive, jamais une sauvegarde personnelle.
+
+### Conditions restantes avant release
+1. Obtenir le résultat anonymisé `{"status":"reviewed",...}` de l'étape 10
+   sur le Pi ; absence de preuve = contrôle réel non validé.
+2. Sur une sauvegarde locale fermée, lancer le laboratoire sur une nouvelle
+   copie. Tester la cohérence du disponible et du calendrier après chaque
+   création, modification et import, sans recopier la base en production.
+3. Vérifier les parcours sur l'iPhone physique (Safari, installation écran
+   d'accueil, clavier, actions accessibles, redémarrage, mise à jour et
+   indisponibilité réseau). Le navigateur Chromium mobile ne suffit pas.
+4. Recetter les fiches de paie PDF autorisées, les cas récurrents et les
+   virements entre comptes, ainsi que l'édition de mouvements existants.
+   Les chemins V6 existent sur la copie, mais la V7 native n'est pas encore
+   un remplacement complet, notamment pour la répartition multi-comptes.
+5. Pour une future mise en service seulement, choisir une cible de release,
+   aligner version backend, frontend, manifest, worker et changelog,
+   tester sauvegarde/entrée et retour arrière sur un clone distinct. Exiger
+   l'accord explicite de l'utilisateur avant toute modification du service
+   Raspberry Pi ou de la base réelle.
+
+La recette automatisée ne certifie ni les données financières réelles, ni
+l'exhaustivité des échéances. La branche est un candidat de laboratoire ;
+la validation de mise en production reste distincte.
+
+La correction de dépenses manuelles créées par V7 est maintenant disponible
+avec une vérification explicite et un jeton de révision. Une opération
+importée ou rapprochée d'une échéance ne peut pas être corrigée depuis ce
+formulaire. La modification et la trace d'audit sont dans la même
+transaction. Le solde observé reste indépendant.
+
+**Recette exécutée** : Chromium headless, compte fictif, parcours de projection,
+solde, création et correction, plan d'épargne, import CSV, revue exacte,
+simulation et comparaison 36 mois ; six largeurs (320/375/393/430/768/1280 px)
+sans débordement horizontal et vérification de l'absence de cache API PWA.
+Ce test ne remplace pas Safari physique ni le parcours local sur les données
+de Peter.

@@ -6,8 +6,8 @@ function cents(s) {
   if (!match) throw Error("Montant invalide");
   return Number(match[1])*100 + Number((match[2]||"").padEnd(2,"0"));
 }
-async function request(path,body) {
-  const opts = body === undefined ? {} : body instanceof FormData ? {method:"POST",body} : {method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)};
+async function request(path,body,method="POST") {
+  const opts = body === undefined ? {} : body instanceof FormData ? {method:"POST",body} : {method,headers:{"Content-Type":"application/json"},body:JSON.stringify(body)};
   const res = await fetch(path,{...opts,cache:"no-store"});
   const data = await res.json();
   if (!res.ok) throw Error(typeof data.detail==="string"?data.detail:"Saisie à vérifier");
@@ -25,7 +25,7 @@ function protect(form, output, fn) {
 let expenseKey, planKey;
 async function init(){
   const accounts=await request("/api/accounts"),categories=await request("/api/categories");
-  options($("account"),accounts,"id","name");options($("balanceAccount"),accounts,"id","name");options($("expenseAccount"),accounts,"id","name");options($("planAccount"),accounts,"id","name");options($("importAccount"),accounts,"id","name");options($("reviewCategory"),categories,"name","name");options($("category"),categories,"name","name");
+  options($("account"),accounts,"id","name");options($("balanceAccount"),accounts,"id","name");options($("expenseAccount"),accounts,"id","name");options($("planAccount"),accounts,"id","name");options($("editAccount"),accounts,"id","name");options($("editCategory"),categories,"name","name");options($("importAccount"),accounts,"id","name");options($("reviewCategory"),categories,"name","name");options($("category"),categories,"name","name");
   async function loadManual(){ $("manualId").replaceChildren(new Option("Aucune revue manuelle",""));$("manualDue").value="";$("manualEnded").checked=false;
     const rows=await request("/api/v7/manual-recurrence?account_id="+Number($("account").value));
     options($("manualId"),rows.map(r=>({...r,description:r.label+" · "+euros(r.amount_cents)+" · jour "+r.day_of_month})),"id","description");
@@ -49,6 +49,28 @@ async function init(){
     expenseKey=undefined;$("expense").reset();$("reconciled").checked=false;$("calendar").checked=false;$("result").textContent="Recalcul requis.";$("saved").textContent="Dépense enregistrée. Solde observé inchangé.";
   });
   $("expense").addEventListener("input",()=>{expenseKey=undefined;});
+  let editState;
+  function resetEdit(){editState=undefined;$("correction").hidden=true;}
+  $("editAccount").addEventListener("change",()=>{resetEdit();$("editExpense").replaceChildren();});
+  $("editExpense").addEventListener("change",resetEdit);
+  $("loadExpenses").addEventListener("click",async()=>{
+    resetEdit();$("editExpense").replaceChildren();
+    try{const rows=await request("/api/v7/expenses?account_id="+Number($("editAccount").value));
+      options($("editExpense"),rows.map(r=>({...r,description:r.booking_date+" · "+r.label+" · "+euros(r.amount_cents)})),"id","description");
+      $("editResult").textContent=rows.length?"Choisis une dépense.":"Aucune dépense manuelle.";
+    }catch(e){$("editResult").textContent=e.message;}
+  });
+  $("openExpense").addEventListener("click",async()=>{
+    resetEdit();if(!$("editExpense").value)return;
+    try{const r=await request("/api/v7/expenses/"+Number($("editExpense").value));editState=r;
+      $("editAmount").value=(-r.row.amount_cents/100).toFixed(2);$("editLabel").value=r.row.label;$("editDate").value=r.row.booking_date;$("editCategory").value=r.row.category;$("editConfirmed").checked=false;$("correction").hidden=false;
+    } catch(e){$("editResult").textContent=e.message;}
+  });
+  protect($("correction"),$("editResult"),async()=>{
+    if(!editState)throw Error("Recharger la dépense.");
+    await request("/api/v7/expenses/"+editState.row.id,{amount_cents:cents($("editAmount").value),label:$("editLabel").value,booking_date:$("editDate").value,category:$("editCategory").value,confirmed:$("editConfirmed").checked,revision:editState.revision},"PATCH");
+    resetEdit();invalidate();$("editResult").textContent="Dépense corrigée ; solde observé inchangé.";
+  });
   protect($("plan"),$("planSaved"),async()=>{
     const raw=$("planAmount").value.trim();const value=raw.startsWith("-")?-cents(raw.slice(1)):cents(raw);planKey ||= crypto.randomUUID();
     await request("/api/v7/plans",{account_id:Number($("planAccount").value),amount_cents:value,due_date:$("planDate").value,label:$("planLabel").value,kind:$("planKind").value,request_id:planKey,confirmed:$("planConfirmed").checked});

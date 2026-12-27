@@ -209,3 +209,67 @@ def monthly_scenario(payload: ScenarioRequest):
                               tuple(MonthlyFlow(**flow.model_dump()) for flow in payload.flows))
     except (ValueError, OverflowError) as exc:
         raise HTTPException(400, str(exc)) from exc
+
+def _editable_expense(conn, transaction_id: int):
+    row = conn.execute("""SELECT id,account_id,booking_date,amount_cents,label,category,source_key
+        FROM transactions WHERE id=? AND source_key LIKE 'v7-expense:%'
+        AND status='confirmed' AND transaction_type='expense' AND is_internal_transfer=0""",
+        (transaction_id,)).fetchone()
+    if not row:
+        raise HTTPException(404, "Dépense manuelle V7 introuvable.")
+    from .safe_to_spend import _table_exists
+    if conn.execute("SELECT 1 FROM planned_transaction_matches WHERE transaction_id=?", (transaction_id,)).fetchone():
+        raise HTTPException(409, "Dépense rapprochée d'une échéance : correction par le parcours de rapprochement.")
+    if _table_exists(conn, "transaction_import_meta") and conn.execute(
+        "SELECT 1 FROM transaction_import_meta WHERE transaction_id=?", (transaction_id,)).fetchone():
+        raise HTTPException(409, "Dépense liée à un import : utiliser le parcours de revue.")
+    return dict(row)
+
+def _revision(row):
+    import hashlib, json
+    return hashlib.sha256(json.dumps(row,sort_keys=True).encode()).hexdigest()
+
+@router.get("/expenses")
+def own_expenses(account_id: int):
+    with connection() as conn:
+        return [dict(row) for row in conn.execute("""SELECT id,label,booking_date,amount_cents
+            FROM transactions WHERE account_id=? AND source_key LIKE 'v7-expense:%'
+            ORDER BY booking_date DESC,id DESC LIMIT 100""", (account_id,))]
+
+@router.get("/expenses/{transaction_id}")
+def get_expense(transaction_id: int):
+    with connection() as conn:
+        row = _editable_expense(conn,transaction_id)
+        return {"row": row, "revision": _revision(row)}
+
+class ExpenseCorrection(BaseModel):
+    amount_cents: StrictInt = Field(gt=0, le=100_000_000_000)
+    booking_date: date
+    label: str = Field(min_length=1,max_length=180)
+    category: str = Field(min_length=1,max_length=80)
+    revision: str
+    confirmed: StrictBool
+
+@router.patch("/expenses/{transaction_id}")
+def correct_expense(transaction_id: int, payload: ExpenseCorrection):
+    if (not payload.confirmed or payload.booking_date > today() or not payload.label.strip()
+            or payload.category in ("Transfert interne","Épargne","Investissement")):
+        raise HTTPException(400,"Vérifier la correction auprès de la banque.")
+    from .v3_migrations import ensure_v3_schema
+    with connection() as conn:
+        ensure_v3_schema(conn)
+        conn.commit()
+        conn.execute("BEGIN IMMEDIATE")
+        row = _editable_expense(conn,transaction_id)
+        if _revision(row) != payload.revision:
+            raise HTTPException(409,"La dépense a changé ; recharger avant correction.")
+        if not conn.execute("SELECT 1 FROM categories WHERE name=? AND is_active=1",(payload.category,)).fetchone():
+            raise HTTPException(400,"Catégorie inconnue.")
+        if conn.execute("""SELECT 1 FROM transactions WHERE account_id=? AND id<>? AND booking_date=?
+            AND amount_cents=? AND status='confirmed'""",(row["account_id"],transaction_id,payload.booking_date.isoformat(),-payload.amount_cents)).fetchone():
+            raise HTTPException(409,"Débit identique possible.")
+        conn.execute("UPDATE transactions SET booking_date=?,amount_cents=?,label=?,category=? WHERE id=?",
+                     (payload.booking_date.isoformat(),-payload.amount_cents,payload.label.strip(),payload.category,transaction_id))
+        conn.execute("INSERT INTO activity_log(event_type,title,details,entity_type,entity_id) VALUES(?,?,?,?,?)",
+                     ("movement_edit","Dépense V7 corrigée","Correction vérifiée, solde observé inchangé","transaction",str(transaction_id)))
+        return {"status":"corrected","id":transaction_id}

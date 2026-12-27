@@ -21,7 +21,7 @@ def make_copy(source: Path | None, parent: Path) -> Path:
     dest.chmod(0o600)
     return dest
 
-def create_app(path: Path):
+def create_app(path: Path, *, demo: bool = False):
     # This factory is for a dedicated process, not a production app import.
     if (path.name != "sandbox.sqlite" or not path.parent.name.startswith("flow-v7-lab-")
             or path.is_symlink() or path.parent.is_symlink() or not path.is_file()
@@ -48,6 +48,11 @@ def create_app(path: Path):
             ensure_v36_schema(conn)
             _ensure_recurring_intelligence_schema(conn)
             conn.execute("INSERT OR IGNORE INTO settings(key,value) VALUES('safety_reserve_cents','0')")
+            if demo:
+                from .v7_operations import today
+                if conn.execute("SELECT 1 FROM accounts LIMIT 1").fetchone():
+                    raise RuntimeError("Demo requires a new blank database.")
+                conn.execute("INSERT INTO accounts(name,current_balance_cents,balance_as_of,include_in_safe_to_spend) VALUES('Synthetic',100000,?,1)", (today().isoformat(),))
         yield
 
     app = FastAPI(title="Flow V7 · Laboratoire", lifespan=lifespan)
@@ -89,10 +94,13 @@ def create_app(path: Path):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--backup", type=Path, help="Closed named backup only; never flow.db")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--backup", type=Path, help="Closed named backup only; never flow.db")
+    mode.add_argument("--demo", action="store_true", help="Seed a fresh synthetic account")
+    parser.add_argument("--lab-parent", type=Path, default=Path.home(), help="Directory for a NEW private lab folder")
     args = parser.parse_args()
-    path = make_copy(args.backup, Path.home())
-    app = create_app(path)
+    path = make_copy(args.backup, args.lab_parent)
+    app = create_app(path, demo=args.demo)
     print("V7 lab (copie indépendante) : http://127.0.0.1:8013/v7/", flush=True)
     import uvicorn
     uvicorn.run(app, host="127.0.0.1", port=8013, access_log=False)
