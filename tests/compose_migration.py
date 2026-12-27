@@ -17,6 +17,12 @@ DATA = Path("/data/synthetic.sqlite")
 ARCHIVE = Path("/backup")
 ORIGIN = "http://127.0.0.1:8010"
 MARKER = "Synthetic V7 only"
+PROFILE = "--profile" in sys.argv
+
+
+def verify_account_count(conn):
+    count = conn.execute("SELECT count(*) FROM accounts").fetchone()[0]
+    assert (count > 0 if PROFILE else count == 2)
 
 
 def seed():
@@ -64,7 +70,7 @@ def save():
 
     original = digest(DATA)
     with closing(read(DATA)) as conn:
-        assert conn.execute("SELECT count(*) FROM accounts").fetchone() == (2,)
+        verify_account_count(conn)
     assert create_backup(DATA, ARCHIVE)["status"] == "dry_run"
     result = create_backup(DATA, ARCHIVE, apply=True)
     backup = Path(result["destination"])
@@ -90,7 +96,7 @@ def restore():
         shutil.copyfileobj(src, dst)
     assert digest(DATA) == digest(backup)
     with closing(read(DATA)) as conn:
-        assert conn.execute("SELECT count(*) FROM accounts").fetchone() == (2,)
+        verify_account_count(conn)
 
 
 def compare(phase):
@@ -101,10 +107,10 @@ def compare(phase):
                 continue
             fields = ",".join(f'"{r[1]}"' for r in old.execute(f'PRAGMA table_info("{table}")'))
             sql = f'SELECT {fields} FROM "{table}"'
-            expected = old.execute(sql).fetchall()
+            expected = old.execute(sql + " ORDER BY rowid").fetchall()
             if phase == "restart" and table == "accounts":
                 sql += " WHERE name != 'Synthetic V7 only'"
-            assert current.execute(sql).fetchall() == expected, table
+            assert current.execute(sql + " ORDER BY rowid").fetchall() == expected, table
         assert ("statement_balance_date" in {r[1] for r in current.execute("PRAGMA table_info(imports)")}) == (phase != "rollback")
         seq = dict(old.execute("SELECT name,seq FROM sqlite_sequence"))
         if phase == "rollback":
@@ -123,15 +129,23 @@ def probe(phase):
     assert (VERSION == LEGACY) == legacy
     with httpx.Client(base_url=ORIGIN, trust_env=False, timeout=10) as client:
         assert client.get("/api/health").json() == {"status": "ok", "version": VERSION}
+        if PROFILE:
+            with closing(read(DATA if phase == "legacy" else archive())) as conn:
+                expected = conn.execute("SELECT id,current_balance_cents,balance_as_of FROM accounts "
+                                        "WHERE is_active=1 ORDER BY id").fetchall()
+                assert expected
+        else:
+            expected = [(1, 12345, "2025-01-31"), (2, 5400, "2025-02-01")]
         if not legacy:
             assert client.get("/api/accounts").status_code == 401
             client.auth = ("flow", os.environ["FLOW_PASSWORD"])
             client.headers["Origin"] = ORIGIN
-            assert client.get("/api/v7/dashboard?account_id=1").json()["balance_cents"] == 12345
+            dashboard = client.get("/api/v7/dashboard", params={"account_id": expected[0][0]})
+            assert dashboard.raise_for_status().json()["balance_cents"] == expected[0][1]
         accounts = client.get("/api/accounts").raise_for_status().json()
-        assert len(accounts) == (3 if phase == "restart" else 2)
-        assert [(a["current_balance_cents"], a["balance_as_of"]) for a in accounts[:2]] == [
-            (12345, "2025-01-31"), (5400, "2025-02-01")]
+        assert len(accounts) == len(expected) + int(phase == "restart")
+        assert [(a["id"], a["current_balance_cents"], a["balance_as_of"])
+                for a in accounts[:len(expected)]] == expected
         if phase != "legacy":
             compare(phase)
         if phase == "candidate":
@@ -145,7 +159,7 @@ if __name__ == "__main__":
     if not __debug__ or os.getenv("FLOW_MIGRATION_TEST") != "1" or db.DB_PATH != DATA:
         raise SystemExit("Synthetic Compose environment required")
     phase = sys.argv[1]
-    if sys.argv[2:] != ["--apply"]:
+    if sys.argv[2:] not in (["--apply"], ["--apply", "--profile"]):
         raise SystemExit("Explicit --apply required")
     if phase in ("seed", "save", "restore"):
         {"seed": seed, "save": save, "restore": restore}[phase]()
