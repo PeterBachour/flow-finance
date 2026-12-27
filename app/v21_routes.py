@@ -142,7 +142,8 @@ def _month_close_explanation(conn, month: str, today: date) -> dict:
     if month != today.strftime('%Y-%m'):
         return {**base, 'reason': 'selected_month_not_current'}
     base['target_date'] = end.isoformat()
-    trajectory = build_v6_daily_trajectory(conn, as_of=today, horizon_days=(end - today).days)
+    trajectory = build_v6_daily_trajectory(conn, as_of=today, horizon_days=(end - today).days,
+                                           stale_reference_date=today)
     if not trajectory['availability']['available']:
         return {**base, 'reason': trajectory['availability']['status']}
     scenario = trajectory['scenarios']['realistic']
