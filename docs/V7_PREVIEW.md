@@ -161,3 +161,61 @@ la lecture seule, la conservation de la copie octet par octet, le blocage
 des doublons, la revue manuelle temporaire, la confidentialité du JSON,
 la protection contre l'écrasement et la distinction entre clôture à J+5
 et horizon à J+29 sur une copie intégralement fictive.
+
+## Contrôle privé des montants sur sauvegarde
+
+`maintenance.local_cashflow_v7` est indépendant de l'export fictif.
+Il lit une copie fermée avec le lecteur SQLite V7, sans réécriture des
+montants, sans démarrage de la production et sans export HTML. Il ne faut
+pas utiliser la commande de partage de la démo pour des données réelles.
+
+### Mode terminal depuis un téléphone
+
+Utiliser un terminal SSH privé sans enregistrement de session, sur une
+copie autorisée et à jour. Adapter le nom de l'exemple ci-dessous.
+
+```sh
+python3 -m maintenance.local_cashflow_v7 \
+  --backup "$HOME/flow-finance-backups/flow-20270101-120000-000001.db"
+```
+
+1. Si une unique mensualité manuelle est en attente, contrôler le montant
+   et le jour. Saisir la première date encore due ou FIN seulement si la
+   série est terminée sans impayé. En cas de doute, interrompre le contrôle.
+2. Saisir la date du jour à Paris puis le solde comptabilisé observé à cette
+   date. L'ancien solde de la copie est écarté uniquement en mémoire.
+   Le budget quotidien est saisi explicitement. Les deux montants sont masqués.
+3. Donner la dernière date effectivement vérifiée. Le calcul demande au moins
+   la fin du mois et trente jours inclus et peut aller jusqu'au prochain
+   revenu structurant. Si la date est insuffisante, vérifier le calendrier
+   avant de relancer. Aucune couverture ne doit être inventée.
+4. Saisir RAPPROCHE seulement après contrôle des écritures comptabilisées
+   auprès de la banque. Vérifier la liste privée et les opérations nouvelles
+   depuis la sauvegarde, les paiements déjà débités, les impôts, le budget
+   restant du jour et les changements de revenus. Si une échéance manque,
+   est en double ou porte une mauvaise date, interrompre avec Entrée.
+5. VALIDE atteste cette revue pour une session. Le moteur reconstitue aussi
+   les soldes quotidiens à partir des flux sélectionnés. Il ne peut pas
+   détecter par ce calcul seul un prélèvement totalement absent de la copie.
+6. Fermer avec Entrée. Seule la ligne JSON finale sans montants est partageable.
+   La vue utilise l'écran alternatif du terminal. Selon le client SSH, des
+   informations privées peuvent subsister dans l'historique ou les captures.
+
+Le statut `reviewed` confirme la cohérence interne et les attestations saisies.
+Il ne certifie pas l'exhaustivité bancaire. La comparaison masquée V6/V7 ne
+valide pas ces montants et aucune donnée n'est renvoyée à la V6.
+
+### Vue navigateur facultative
+
+Le mode terminal suffit. Si le client SSH permet un transfert de port local,
+lier **sur le téléphone** 127.0.0.1:8012 à **sur le Raspberry Pi**
+127.0.0.1:8012 via SSH. Garder la session active. Ajouter `--web` à la commande
+de contrôle. Après la revue, ouvrir http://127.0.0.1:8012/ dans le navigateur
+du téléphone et saisir le code privé du terminal. Ne pas exposer le port au
+réseau local et ne jamais transmettre le code, la page ou une capture.
+
+Le serveur écoute uniquement sur la boucle locale du Pi. Il sert une page
+en mémoire une seule fois après contrôle du code, avec cinq tentatives et
+deux minutes au maximum. La vue se ferme après cinq minutes ou au passage
+en arrière-plan. Fermer l'onglet après usage. Sans tunnel SSH disponible,
+conserver le mode terminal.

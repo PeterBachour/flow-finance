@@ -72,11 +72,20 @@ def _plans(conn, account_id, today):
     return events, linked
 
 
-def _recurrences(conn, account_id, today):
+def _recurrences(conn, account_id, today, *, manual=None):
     events, labels = [], set()
     for r in conn.execute("""
         SELECT * FROM recurring_transactions WHERE account_id=? AND is_active=1 ORDER BY id
     """, (account_id,)):
+        if manual is not None and r["id"] == manual[0]:
+            if ((r["detection_status"] or "").lower() != "manual"
+                    or r["frequency"] != "monthly" or r["amount_cents"] >= 0
+                    or (r["source_type"] or "").lower() in {"history", "auto", "detected"}
+                    or r["validation_status"] not in VALID_RECURRING_STATUSES):
+                raise ReviewRequired("manual_review_unavailable")
+            if manual[1] is None:
+                continue
+            r = dict(r, detection_status="accepted", next_occurrence=manual[1].isoformat())
         status, _ = _status_for(r, today)
         if status == "rejected":
             continue
@@ -192,7 +201,8 @@ def _check_planned_duplicates(items, distinct_plans):
         raise ReviewRequired("possible_duplicate_plan", *next(iter(pending)))
 
 
-def _snapshot(conn, *, account_id, as_of, daily_cents, reconciled, covered_until, distinct_plans):
+def _snapshot(conn, *, account_id, as_of, daily_cents, reconciled, covered_until, distinct_plans,
+              observation=None, manual=None):
     accounts = conn.execute("""
         SELECT id,current_balance_cents,balance_as_of,currency FROM accounts
         WHERE is_active=1 AND include_in_safe_to_spend=1
@@ -209,8 +219,12 @@ def _snapshot(conn, *, account_id, as_of, daily_cents, reconciled, covered_until
         reconciled=reconciled, covered_until=covered_until, reserve_cents=0,
         daily_cents=daily_cents, occurrences=(),
     )
+    if observation is not None:
+        if observation[0] != as_of or (s.balance_as_of and s.balance_as_of > as_of):
+            raise ReviewRequired("observation_date_mismatch")
+        s = replace(s, balance_as_of=as_of, balance_cents=observation[1])
     plans, linked = _plans(conn, account_id, as_of)
-    recurring, labels = _recurrences(conn, account_id, as_of)
+    recurring, labels = _recurrences(conn, account_id, as_of, manual=manual)
     # Let the core choose the horizon, including the next dated replacement income.
     probe = calculate_cashflow(replace(s, occurrences=tuple(e for e, _ in plans + recurring)))
     if not probe.projection:

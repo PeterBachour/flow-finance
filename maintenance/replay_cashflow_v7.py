@@ -8,7 +8,7 @@ import re
 import sqlite3
 import sys
 import warnings
-from contextlib import closing
+from contextlib import closing, contextmanager
 from datetime import date, timedelta
 from pathlib import Path
 
@@ -59,7 +59,7 @@ def _shift(day):
     return day.replace(year=day.year + 28)
 
 
-def _read_observation(as_of):
+def _read_observation(as_of, *, local_today=None):
     """Local terminal only. Never take a balance from argv, environment or a pipe."""
     if not sys.stdin.isatty():
         raise ReviewRequired("terminal_required")
@@ -67,7 +67,7 @@ def _read_observation(as_of):
         print("Compte suivi dans Flow. Date du solde comptabilisé (AAAA-MM-JJ) ",
               end="", file=sys.stderr, flush=True)
         observed = date.fromisoformat(input().strip())
-        if observed != as_of or observed > date.today():
+        if observed != as_of or observed > (local_today or date.today()):
             raise ReviewRequired("observation_date_mismatch")
         with warnings.catch_warnings():
             # Abort before getpass can fall back to an echoed prompt.
@@ -291,28 +291,40 @@ def _check_recurrences(source, account, as_of):
             "stale_quarterly_or_yearly": long_cycle}
 
 
+def _backup_path(path):
+    """Only independent, closed backups. No migrations, WAL recovery or disk temp files."""
+    if not re.fullmatch(r"flow-\d{8}-\d{6}-\d{6}\.db", path.name) or path.is_symlink():
+        raise ReviewRequired("backup_required")
+    path = path.resolve(strict=True)
+    if not path.is_file() or path.stat().st_nlink != 1 or any(
+            Path(str(path) + suffix).exists() for suffix in ("-wal", "-shm", "-journal")):
+        raise ReviewRequired("closed_backup_required")
+    return path
+
+
+@contextmanager
+def closed_backup(path):
+    uri = _backup_path(path).as_uri() + "?mode=ro&immutable=1"
+    with closing(sqlite3.connect(uri, uri=True)) as source:
+        source.execute("PRAGMA trusted_schema=OFF")
+        source.execute("PRAGMA temp_store=MEMORY")
+        source.execute("PRAGMA query_only=ON")
+        if source.execute("PRAGMA quick_check").fetchone() != ("ok",):
+            raise ReviewRequired("integrity_error")
+        yield source
+
+
 def replay(path: Path, as_of: date, *, observe_balance=False, check_recurrences=False,
            review_manual=False, on_checked=None) -> dict:
     summary = {"mode": "synthetic_only"}
     if check_recurrences:
         summary["mode"] = "recurrence_check"
     try:
-        if not re.fullmatch(r"flow-\d{8}-\d{6}-\d{6}\.db", path.name) or path.is_symlink():
-            raise ReviewRequired("backup_required")
-        path = path.resolve(strict=True)
-        if not path.is_file() or path.stat().st_nlink != 1 or any(
-                Path(str(path) + suffix).exists() for suffix in ("-wal", "-shm", "-journal")):
-            raise ReviewRequired("closed_backup_required")
+        _backup_path(path)
         with closing(sqlite3.connect(":memory:")) as target:
             target.row_factory = sqlite3.Row
             target.execute("PRAGMA temp_store=MEMORY")
-            uri = path.as_uri() + "?mode=ro&immutable=1"
-            with closing(sqlite3.connect(uri, uri=True)) as source:
-                source.execute("PRAGMA trusted_schema=OFF")
-                source.execute("PRAGMA temp_store=MEMORY")
-                source.execute("PRAGMA query_only=ON")
-                if source.execute("PRAGMA quick_check").fetchone() != ("ok",):
-                    raise ReviewRequired("integrity_error")
+            with closed_backup(path) as source:
                 observation = None
                 decision = None
                 if observe_balance or check_recurrences or review_manual:

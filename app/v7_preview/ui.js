@@ -30,7 +30,8 @@ const fresh = () => ({opening:340000, paid:[], living:0, extra:0, quality:'ready
 let state=fresh(), view=initial, tab='upcoming', page, timer, busy=false, trigger;
 const money = v => ((v===0?0:v)/100).toLocaleString('fr-FR',{style:'currency',currency:'EUR',
   minimumFractionDigits:v%100?2:0,maximumFractionDigits:2}).replace('-', '−');
-const dayLabel = n => snapshot?(n===1?'J0':'J+'+(n-1)):(n===1?'1er':n)+' janv.';
+const localView=snapshot?.private===true;
+const dayLabel = n => localView?snapshot.dates[n-1]:snapshot?(n===1?'J0':'J+'+(n-1)):(n===1?'1er':n)+' janv.';
 const monthEnd = snapshot?'Fin du mois':'Fin janvier';
 const horizon = () => dayLabel(1)+' au '+dayLabel(view.curve.length);
 const monthLabel = () => snapshot?'Fin du mois · '+dayLabel(view.monthDays):'Fin janvier estimée';
@@ -41,14 +42,18 @@ const amount = v => `<strong class="money ${v>0?'positive':''}">${v>0?'+':''}${m
 const button = (action,text,cls='primary') => `<button class="${cls}" data-action="${action}">${text}</button>`;
 const line = (label,value,cls='') => `<div class="line ${cls}"><span>${label}</span><strong>${value}</strong></div>`;
 const isBlocked = () => view.status!=='available';
-const title = text => snapshot?
+const title = text => localView?
+  `<div class="heading"><h1>${text}</h1><span>Lecture seule</span></div>
+   <div class="masked">Solde saisi le ${snapshot.asOf} · Prévision jusqu'au ${dayLabel(view.curve.length)}
+   <br>Échéances vérifiées manuellement. Revenus conditionnels.</div>` : snapshot?
   `<div class="heading"><h1>${text}</h1><span>Lecture seule</span></div>
    <div class="masked">Données fictives · ${dayLabel(1)} à ${dayLabel(view.curve.length)} · Clôture à ${dayLabel(view.monthDays)}<br>Les montants transformés ne reflètent pas ton compte.
    ${snapshot.stale?'<br>Solde de la copie périmé. Observation simulée.':''}
    ${snapshot.reviewed?'<br>Échéance manuelle revue pour cet essai.':''}</div>` : `<div class="heading"><h1>${text}</h1><span>${icon('calendar',17)}1er janvier 2027</span></div>`;
 if(snapshot){
   document.body.classList.add('readonly');
-  $('.tools').innerHTML=button('source',icon('info',17)+'Copie fictive','soft');
+  $('.tools').innerHTML=localView?button('lock','Fermer la vue','soft'):
+    button('source',icon('info',17)+'Copie fictive','soft');
 }else{
   $('#setup').innerHTML=icon('edit');
 $('#examples').innerHTML='<i></i>Démo'+icon('right',14);
@@ -73,7 +78,7 @@ function blocked() {
 function hero() {
   const waves=Array.from({length:26},(_,i)=>`<path d="M${-25+i*7} 290 C${160+i*5} ${60-i*5} ${230+i*6} ${365-i*5} 500 ${-5-i*7}"/>`).join('');
   return `<section class="hero"><svg aria-hidden="true" viewBox="0 0 480 255" preserveAspectRatio="none">${waves}</svg>
-    <div class="hero-label">${icon('bag',19)}${snapshot?'Plafond fictif':'Disponible pour un achat'}</div>
+    <div class="hero-label">${icon('bag',19)}${snapshot&&!localView?'Plafond fictif':'Disponible pour un achat'}</div>
     <div class="big${view.extra>=10000000?' long':''}" id="cap">${money(view.extra)}</div>
     <p>${view.margin<0?"Il manque "+money(-view.margin)+" pour préserver ta réserve sans revenu futur.":"Après les sorties prévues, hors revenus à venir."}</p>
     <div class="actions">${button('simulate',icon('up',18)+'Tester un achat','white')}
@@ -81,7 +86,7 @@ function hero() {
 }
 function balanceCard() {
   return `<section class="card account"><span class="tile blue">${icon('bank')}</span>
-  <div><small>${snapshot?'Compte simulé':'Compte courant'}</small><strong>${view.status==='stale_balance'?'Solde à vérifier':money(view.balance??state.opening)}</strong></div>
+  <div><small>${snapshot&&!localView?'Compte simulé':'Compte courant'}</small><strong>${view.status==='stale_balance'?'Solde à vérifier':money(view.balance??state.opening)}</strong></div>
   ${snapshot?button('source','Origine','soft'):button('balance',icon('edit',17)+'Actualiser','soft')}</section>`;
 }
 function risk() {
@@ -166,7 +171,7 @@ function plan(){
     <section class="card"><h2>Tester une dépense</h2><p>Vérifie son effet sur la réserve et le point bas du mois.</p>
     ${button('simulate','Tester un achat '+icon('arrow',17))}</section></div>
     <div class="stack"><section class="card"><h2>${snapshot?monthLabel():"Scénario de janvier"}</h2>
-    ${line(snapshot?'Solde fictif à J0':'Solde actuel',money(view.balance))+line('Débits à venir',money(-view.monthDue))+line('Vie courante',money(-view.monthLiving))}
+    ${line(snapshot&&!localView?'Solde fictif à J0':'Solde actuel',money(view.balance))+line('Débits à venir',money(-view.monthDue))+line('Vie courante',money(-view.monthLiving))}
     ${line('Sans revenu futur',money(view.without),'strong')+line('Entrées attendues',money(view.closing-view.without))}
     ${line('Clôture estimée',money(view.closing),'total')}
     <p>Les revenus à venir restent incertains. Ils sont exclus du plafond d'achat.</p></section>
@@ -191,7 +196,7 @@ function paint(){
     else a.removeAttribute('aria-current');
   });
   main.innerHTML=({accueil:home,mouvements:movements,prevoir:plan,comptes:accounts})[page]();
-  document.title='Flow · '+screens.find(r=>r[0]===page)[1]+(snapshot?' · Copie fictive':' · Démo V7');
+  document.title='Flow · '+screens.find(r=>r[0]===page)[1]+(localView?' · Lecture privée':snapshot?' · Copie fictive':' · Démo V7');
 }
 function navigate(){
   if(sheet.open)sheet.close();
@@ -223,8 +228,8 @@ sheet.addEventListener('click',e=>{
 });
 function breakdown(){
   if(isBlocked())return;
-  show('Calcul du plafond',`<p>${snapshot?'Compte simulé · Du '+horizon():'Compte courant · Du 1er au 31 janvier inclus'}</p>
-  ${line(snapshot?'Solde fictif à J0':'Solde observé',money(view.balance))}
+  show('Calcul du plafond',`<p>${localView?'Compte suivi · Du '+horizon():snapshot?'Compte simulé · Du '+horizon():'Compte courant · Du 1er au 31 janvier inclus'}</p>
+  ${line(snapshot&&!localView?'Solde fictif à J0':'Solde observé',money(view.balance))}
   ${(snapshot?['commitment','transfer','saving','investment']:['commitment','transfer','saving']).map(type=>line(({commitment:'Charges à venir',transfer:'Virements',saving:'Épargne',investment:'Investissements'})[type],money(total(pending().filter(e=>e[2]===type&&e[4]<0))))).join('')}
   ${line('Réserve protégée',money(-view.reserve))}
   ${line('Reste avant vie courante',money(view.remaining),'strong')}
@@ -244,7 +249,7 @@ function field(name,label,value=''){
 }
 function simulate(){
   if(isBlocked())return;
-  show('Tester un achat',`<p>Simulation sans enregistrement. L'achat serait débité ${snapshot?'à J0':"aujourd'hui"}.</p>
+  show('Tester un achat',`<p>Simulation sans enregistrement. L'achat serait débité ${snapshot&&!localView?'à J0':"aujourd'hui"}.</p>
     <form id="simulation">${field('sum',"Montant de l'achat")}<div class="choices">
     ${[50,100,200,400].map(v=>'<button type="button" class="soft" data-action="pick-'+v+'">'+v+' €</button>').join('')}</div>
     <div id="impact" aria-live="polite"></div><button class="primary">Terminer</button></form>`);
@@ -339,12 +344,20 @@ document.addEventListener('click',e=>{
   const el=e.target.closest('[data-action]');if(!el||busy)return;
   const a=el.dataset.action;
   if(snapshot&&a.startsWith('toggle-'))return;
+  if(localView&&a==='lock')return lockView();
   if(a.startsWith('item-'))return openItem(a.slice(5));
   if(a.startsWith('toggle-'))return toggle(a.slice(7));
   if(a.startsWith('pick-')){$('#simulation').elements.sum.value=a.slice(5);impact();return;}
   if(snapshot&&!['source','close','all','simulate','breakdown','risk','forecast'].includes(a))return;
   switch(a){
     case 'source':
+      if(localView){
+        show('Estimation privée',`<p>Solde comptabilisé saisi le ${snapshot.asOf}. Le solde enregistré dans la copie est écarté.</p>
+          <p>Les échéances de la sauvegarde et le rapprochement ont été vérifiés dans le terminal. ${snapshot.reviewed?'La récurrence manuelle a été revue pour cette session.':''}</p>
+          <p>Les débits passent avant les crédits. La clôture porte sur le ${dayLabel(view.monthDays)} et le plafond couvre toute la période jusqu'au ${dayLabel(view.curve.length)}. Le budget quotidien est de ${money(snapshot.dayBudget)}.</p>
+          <p>Aucune synchronisation bancaire. Cette vue se ferme après cinq minutes ou en quittant la page.</p>`);
+        break;
+      }
       show('Copie en lecture seule',`<p>Simulation technique uniquement. Aucun montant ne permet de décider combien dépenser.</p>
         <p>Les montants ont été remplacés et les dates sont relatives. J0 désigne le début du test. Le rapprochement et la couverture sont supposés pour cet essai.</p>
         <p>La clôture du mois à ${dayLabel(view.monthDays)} et le minimum jusqu'à ${dayLabel(view.curve.length)} peuvent porter sur deux mois différents. Les débits précèdent les crédits du jour.</p>
@@ -402,4 +415,14 @@ document.addEventListener('submit',e=>{
   update({...state,[type]:value,quality:balance&&state.quality==='stale'?'ready':state.quality},
     balance?'Solde fictif actualisé':'Dépense enregistrée');
 });
+function lockView(){
+  if(!localView)return;
+  document.body.textContent='Vue privée fermée. Relance le contrôle depuis le terminal pour la rouvrir.';
+  document.title='Flow · Vue fermée';
+}
+if(localView){
+  window.addEventListener('pagehide',lockView);
+  document.addEventListener('visibilitychange',()=>{if(document.hidden)lockView();});
+  setTimeout(lockView,300000);
+}
 paint();

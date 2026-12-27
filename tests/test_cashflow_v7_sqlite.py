@@ -16,6 +16,7 @@ from app.v2_migrations import ensure_v2_schema
 from app.v36_migrations import ensure_v36_schema
 from maintenance.compare_cashflow_v7 import main
 from maintenance import replay_cashflow_v7 as replay
+from maintenance import local_cashflow_v7 as local
 from maintenance import preview_cashflow_v7 as preview_ui
 
 
@@ -77,6 +78,96 @@ class SQLiteCashflowTests(unittest.TestCase):
         backup = self.path.parent / "flow-20270101-120000-000001.db"
         backup.write_bytes(self.path.read_bytes())
         return backup
+
+    def private_data(self, backup, answers, *, day=date(2027, 1, 1), balance=340001):
+        with patch.object(local, "today", return_value=day), \
+                patch.object(local, "_read_observation", return_value=(day, balance)), \
+                patch.object(local, "_budget", return_value=1500), \
+                patch.object(replay.sys.stdin, "isatty", return_value=True), \
+                patch("builtins.input", side_effect=answers), redirect_stderr(io.StringIO()), \
+                replay.closed_backup(backup) as db:
+            return local._prepare(db, day)
+
+    def test_local_balance_is_not_masked_or_saved(self):
+        self.plan("Sensitive private", -12345, 3)
+        self.plan("Private credit", 201299, 12, "salary")
+        backup = self.stale_copy()
+        files, original = set(backup.parent.iterdir()), backup.read_bytes()
+        data = self.private_data(backup, ["2027-01-31", "RAPPROCHE", "VALIDE"])
+        self.assertTrue(data["snapshot"]["private"])
+        self.assertEqual(data["initial"]["balance"], 340001)
+        self.assertEqual(data["initial"]["extra"], 340001 - 12345 - 30000 - 46500)
+        self.assertEqual(data["initial"]["closing"], 340001 - 12345 - 46500 + 201299)
+        page = local.render_html(data)
+        self.assertNotIn("Sensitive private", page)
+        self.assertNotIn("Private credit", page)
+        self.assertNotIn(str(backup), page)
+        self.assertEqual(original, backup.read_bytes())
+        self.assertEqual(files, set(backup.parent.iterdir()))
+
+    def test_local_reconciliation_and_coverage_cannot_be_assumed(self):
+        backup = self.offline_backup()
+        for answers, reason in ((["2027-01-20"], "incomplete_calendar"),
+                                (["2027-01-31", ""], "unreconciled"),
+                                (["2027-01-31", "RAPPROCHE", ""], "schedule_not_confirmed")):
+            with self.assertRaisesRegex(reader.ReviewRequired, reason):
+                self.private_data(backup, answers)
+
+    def test_local_manual_and_month_end_are_separate(self):
+        backup = self.manual_copy()
+        before = backup.read_bytes()
+        data = self.private_data(backup, ["2027-01-01", "2027-01-25", "RAPPROCHE", "VALIDE"],
+                                 day=date(2026, 12, 27))
+        v = data["initial"]
+        self.assertTrue(data["snapshot"]["reviewed"])
+        self.assertEqual((v["monthDays"], v["monthDue"], v["due"]), (5, 0, 12345))
+        self.assertEqual(v["closing"], 340001 - 7500)
+        self.assertEqual(v["extra"], 340001 - 45000 - 12345 - 30000)
+        self.assertEqual(data["snapshot"]["dates"][5], "01/01")
+        self.assertEqual(backup.read_bytes(), before)
+        with self.assertRaisesRegex(reader.ReviewRequired, "manual_review_cancelled"):
+            self.private_data(backup, [""], day=date(2026, 12, 27))
+
+    def test_local_stops_on_duplicate_and_bad_calendar(self):
+        self.plan("Consult", -10007)
+        self.plan("Consult", -10007)
+        with self.assertRaisesRegex(reader.ReviewRequired, "possible_duplicate_plan"):
+            self.private_data(self.offline_backup(), ["2027-01-31", "RAPPROCHE"])
+
+    def test_local_day_check_blocks_a_one_cent_error(self):
+        backup = self.offline_backup()
+        original_display = local._display
+        def tamper(s, report):
+            data = original_display(s, report)
+            data["initial"]["curve"][2] += 1
+            return data
+        with patch.object(local, "_display", side_effect=tamper):
+            with self.assertRaisesRegex(reader.ReviewRequired, "daily_check_failed"):
+                self.private_data(backup, ["2027-01-31", "RAPPROCHE"])
+
+    def test_local_rejects_pipe_and_never_opens_backup(self):
+        output = io.StringIO()
+        with patch.object(local.sys.stdin, "isatty", return_value=False), \
+                patch.object(local, "closed_backup") as opened, redirect_stdout(output):
+            self.assertEqual(local.main(["--backup", "flow.db"]), 1)
+        opened.assert_not_called()
+        self.assertEqual(json.loads(output.getvalue())["status"], "terminal_required")
+
+    def test_local_cli_shares_only_a_status(self):
+        class Tty(io.StringIO):
+            def isatty(self):
+                return True
+        backup = self.stale_copy()
+        with patch.object(local, "today", return_value=date(2027, 1, 1)), \
+                patch.object(local.sys.stdin, "isatty", return_value=True), \
+                patch.object(local, "_read_observation", return_value=(date(2027, 1, 1), 356201)), \
+                patch("builtins.input", side_effect=["2027-01-31", "RAPPROCHE", "VALIDE", ""]), \
+                patch.object(local.getpass, "getpass", return_value="14,33"), \
+                redirect_stderr(Tty()) as private, redirect_stdout(Tty()) as public:
+            self.assertEqual(local.main(["--backup", str(backup)]), 0)
+        self.assertIn("3562,01", private.getvalue())
+        self.assertEqual(json.loads(public.getvalue()), {"mode": "local_read_only",
+                         "status": "reviewed", "daily_balances": "checked", "schedule": "user_attested"})
 
     def test_preview_copy_round_trip_across_month_end(self):
         self.db.execute("UPDATE accounts SET balance_as_of='2027-01-26'")

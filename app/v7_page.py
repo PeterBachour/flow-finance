@@ -1,4 +1,4 @@
-"""One display contract for the example and the masked, read-only replay."""
+"""Shared view model for the example, replay and private local display."""
 from __future__ import annotations
 
 import json
@@ -38,12 +38,14 @@ def render_html(data: dict) -> str:
     encoded = json.dumps(data, ensure_ascii=False, separators=(",", ":")).replace("<", r"\u003c")
     page = (UI / "index.html").read_text(encoding="utf-8")
     if data.get("snapshot"):
-        # Local file. No HTTP, API, form destination, remote assets or persistent session.
+        # No external dependencies or API calls in read-only views.
         page = page.replace("<title>Flow · Janvier 2027 · Démo V7</title>",
                             '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; '
                             'script-src \'unsafe-inline\'; style-src \'unsafe-inline\'; '
                             'base-uri \'none\'; form-action \'none\'">'
                             '<title>Flow · Lecture seule · Données fictives</title>')
+        if data["snapshot"].get("private"):
+            page = page.replace("Lecture seule · Données fictives", "Lecture privée")
     return (page.replace("/*FLOW_STYLE*/", (UI / "style.css").read_text(encoding="utf-8"))
             .replace("/*FLOW_SCRIPT*/", (UI / "ui.js").read_text(encoding="utf-8"))
             .replace("/*FLOW_DATA*/", encoded))
