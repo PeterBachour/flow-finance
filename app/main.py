@@ -16,7 +16,7 @@ from .finance import budget_status, goal_summary, month_key
 from .forecast import PlannedEvent, build_forecast
 from .safe_to_spend_explanation import build_safe_to_spend_explanation
 from .security import protect
-from fastapi.responses import HTMLResponse
+from .v7_shell import render_home
 from .update_routes import router as update_router
 from .version import VERSION
 from .workspace_routes import router as workspace_router
@@ -140,15 +140,7 @@ app.include_router(transfers)
 @app.get('/')
 @app.get('/v7/')
 def home():
-    page = (STATIC / 'v7-lab.html').read_text(encoding='utf-8')
-    return HTMLResponse(page.replace('data-lab="true"', 'data-lab="false"')
-                        .replace('Flow V7 · Lab', 'Flow Finance')
-                        .replace('Laboratoire sur copie indépendante. Aucun déploiement.', f'Flow Finance · {VERSION}')
-                        .replace('/v7/manifest.webmanifest', '/manifest.webmanifest')
-                        .replace('href="/"', 'href="/legacy/"')
-                        .replace('Copie locale uniquement.', 'Import dans la base active.')
-                        .replace('sur la copie', 'dans Flow')
-                        .replace('/static/v7-lab.js', f'/static/v7-lab.js?v={VERSION}'))
+    return render_home(lab=False)
 
 
 @app.get('/legacy/')

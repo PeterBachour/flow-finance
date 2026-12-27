@@ -87,4 +87,38 @@ def test_app_boundary(database, monkeypatch):
         payload.update(reconciled=True,calendar_verified=False)
         assert client.post(path,json=payload).json()['status'] == 'incomplete_calendar'
         payload.update(calendar_verified=True)
-        assert client.post(path,json=payload).json()['status'] != 'available'
+        assert client.post(path,json=payload).json()['status'] == 'account_scope'
+        scope = '/api/v7/projection-account'
+        assert client.post(scope,json=dict(account_id=1,confirmed=False)).status_code == 400
+        assert client.post(scope,json=dict(account_id=1,confirmed=True)).status_code == 200
+        assert client.post(scope,json=dict(account_id=1,confirmed=True)).status_code == 409
+        assert client.post(path,json=payload).json()['status'] == 'missing_balance_date'
+        with database.connection() as conn:
+            conn.execute("UPDATE accounts SET balance_as_of='2020-01-01'")
+        assert client.post(path,json=payload).json()['status'] == 'stale_balance'
+
+
+def test_upload_and_replay(database, monkeypatch):
+    from app.main import app
+    from fastapi.testclient import TestClient
+    from app import imports, import_routes
+
+    origin = 'http://127.0.0.1:8010'
+    monkeypatch.setenv('FLOW_ORIGIN', origin)
+    monkeypatch.setenv('FLOW_PASSWORD', 'synthetic-only-password')
+    rows = [dict(booking_date='2025-01-15', amount_cents=100, label='REMBOURSEMENT TEST')]
+    metadata = dict(period_start='2025-01-01', period_end='2025-01-31',
+                    opening_balance_cents=500, closing_balance_cents=600)
+    monkeypatch.setattr(import_routes, 'parse_statement', lambda *_: ('pdf','LCL',rows))
+    monkeypatch.setattr(imports, 'parse_lcl_pdf_layout', lambda _: (rows,metadata))
+    with TestClient(app,base_url=origin,headers={'Origin':origin}) as client:
+        client.auth = ('flow','synthetic-only-password')
+        for duplicate in (False, True):
+            response = client.post('/api/imports', data={'account_id':1},
+                                   files={'file':('fixture.pdf',b'synthetic')})
+            assert response.status_code == 201, response.text
+            assert response.json()['duplicate_statement'] is duplicate
+            account = client.get('/api/accounts').json()[0]
+            assert (account['current_balance_cents'],account['balance_as_of']) == (600,'2025-01-31')
+        with database.connection() as conn:
+            assert conn.execute('SELECT COUNT(*) FROM transactions').fetchone()[0] == 1

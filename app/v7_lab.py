@@ -56,7 +56,8 @@ def create_app(path: Path, *, demo: bool = False):
 
     @app.get("/v7/")
     def page():
-        return FileResponse(Path(__file__).parent / "static" / "v7-lab.html")
+        from .v7_shell import render_home
+        return render_home(lab=True)
 
     @app.get("/v7/manifest.webmanifest")
     def manifest():

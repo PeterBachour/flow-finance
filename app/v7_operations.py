@@ -67,6 +67,26 @@ def today():
     from datetime import datetime
     return datetime.now(ZoneInfo("Europe/Paris")).date()
 
+class ScopeConfirmation(BaseModel):
+    account_id: int = Field(gt=0)
+    confirmed: StrictBool
+
+
+@router.post("/projection-account")
+def select_initial_account(payload: ScopeConfirmation):
+    """Only initialize an empty scope. Never reassign existing global reserves."""
+    if not payload.confirmed:
+        raise HTTPException(400, "Confirmation requise.")
+    with connection() as conn:
+        changed = conn.execute("""UPDATE accounts SET include_in_safe_to_spend=1
+            WHERE id=? AND is_active=1 AND currency='EUR' AND kind='checking'
+            AND NOT EXISTS (SELECT 1 FROM accounts WHERE include_in_safe_to_spend=1)""",
+            (payload.account_id,))
+        if changed.rowcount != 1:
+            raise HTTPException(409, "Compte non éligible ou périmètre déjà défini.")
+    return {"account_id": payload.account_id}
+
+
 class Review(BaseModel):
     account_id: int = Field(gt=0)
     daily_cents: StrictInt = Field(ge=0, le=100_000_000)
