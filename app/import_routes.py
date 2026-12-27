@@ -21,6 +21,7 @@ from .imports import (
     normalize_label,
     parse_statement,
     refresh_review_counts,
+    record_statement_balance,
     statement_metadata,
 )
 
@@ -100,15 +101,15 @@ async def upload_statement(account_id: int = Form(...), file: UploadFile = File(
         try:
             result = import_rows_occurrence_safe(conn, import_id, account_id, rows)
             quality = evaluate_import_quality(conn, account_id, import_id, metadata, result)
-            conn.execute('RELEASE SAVEPOINT statement_import')
             conn.execute(
                 """UPDATE imports SET status='completed',imported_rows=?,duplicate_rows=?,review_rows=?,auto_classified_rows=?,
                    quality_status=?,quality_message=? WHERE id=?""",
                 (result['imported'], result['duplicates'], result['review'], result['auto_classified'], quality['status'], quality['message'], import_id),
             )
+            record_statement_balance(conn, import_id, metadata)
+            conn.execute('RELEASE SAVEPOINT statement_import')
         except Exception as exc:
             conn.execute('ROLLBACK TO SAVEPOINT statement_import')
-            conn.execute('RELEASE SAVEPOINT statement_import')
             conn.execute("UPDATE imports SET status='failed',error_message=? WHERE id=?", (str(exc)[:500], import_id))
             raise HTTPException(500, 'Import interrompu sans écriture partielle') from exc
     return {

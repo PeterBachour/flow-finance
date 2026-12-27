@@ -8,7 +8,7 @@ from pathlib import Path
 from pypdf import PdfReader
 
 from .import_identity import ensure_identity_schema, find_duplicate_statement, import_rows_occurrence_safe, statement_fingerprint
-from .imports import ensure_import_schema, evaluate_import_quality, parse_money, parse_statement, statement_metadata
+from .imports import record_statement_balance, ensure_import_schema, evaluate_import_quality, parse_money, parse_statement, statement_metadata
 
 PAYROLL_HINTS = ('BULLETIN DE PAIE', 'BULLETIN DE SALAIRE', 'NET A PAYER', 'NET PAYE', 'NET À PAYER', 'NET IMPOSABLE')
 MONTHS = {
@@ -348,6 +348,7 @@ def commit_batch(conn, batch_id: int) -> dict:
             quality = evaluate_import_quality(conn, account_id, import_id, metadata, imported)
             conn.execute("UPDATE imports SET status='completed',imported_rows=?,duplicate_rows=?,review_rows=?,auto_classified_rows=?,quality_status=?,quality_message=? WHERE id=?", (imported['imported'], imported['duplicates'], imported['review'], imported['auto_classified'], quality['status'], quality['message'], import_id))
             conn.execute("UPDATE bulk_import_documents SET status='committed',committed_entity_id=? WHERE id=?", (import_id, doc['id']))
+            record_statement_balance(conn, import_id, metadata)
             result['statements'] += 1
             result['transactions'] += imported['imported']
             result['duplicates'] += imported['duplicates']

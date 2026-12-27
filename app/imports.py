@@ -25,6 +25,7 @@ IMPORT_COLUMNS = {
     'period_end': 'TEXT',
     'opening_balance_cents': 'INTEGER',
     'closing_balance_cents': 'INTEGER',
+    'statement_balance_date': 'TEXT',
     'debit_total_cents': 'INTEGER NOT NULL DEFAULT 0',
     'credit_total_cents': 'INTEGER NOT NULL DEFAULT 0',
     'auto_classified_rows': 'INTEGER NOT NULL DEFAULT 0',
@@ -203,6 +204,7 @@ def statement_metadata(data: bytes, bank: str | None, rows: list[dict]) -> dict:
         _, parser_meta = parse_lcl_pdf_layout(data)
         metadata['period_start'] = parser_meta.get('period_start') or metadata['period_start']
         metadata['period_end'] = parser_meta.get('period_end') or metadata['period_end']
+        metadata['statement_balance_date'] = parser_meta.get('period_end')
         metadata['opening_balance_cents'] = parser_meta.get('opening_balance_cents')
         metadata['closing_balance_cents'] = parser_meta.get('closing_balance_cents')
     return metadata
@@ -258,6 +260,36 @@ def _import_arithmetic_is_valid(row) -> bool:
     return calculated == int(closing)
 
 
+def record_statement_balance(conn, import_id, metadata):
+    # A fallback date from the last transaction is not a dated bank observation.
+    observed = metadata.get('statement_balance_date')
+    if observed:
+        conn.execute('UPDATE imports SET statement_balance_date=? WHERE id=?', (observed, import_id))
+        sync_statement_balance(conn, import_id)
+
+
+def sync_statement_balance(conn, import_id):
+    from zoneinfo import ZoneInfo
+    row = conn.execute("""SELECT * FROM imports WHERE id=? AND status='completed'
+        AND quality_status IN ('ok','verified') AND review_rows=0
+        AND statement_balance_date=period_end AND period_start<=period_end
+        AND duplicate_rows=0 AND imported_rows=total_rows""", (import_id,)).fetchone()
+    if not row or not _import_arithmetic_is_valid(row):
+        return
+    end = row['period_end']
+    try:
+        day = datetime.strptime(end, '%Y-%m-%d').date()
+    except ValueError:
+        return
+    if day.isoformat() != end or day > datetime.now(ZoneInfo('Europe/Paris')).date():
+        return
+    # Compare in the write itself. Manual observations win ties and later dates.
+    conn.execute("""UPDATE accounts SET current_balance_cents=?,balance_as_of=?
+        WHERE id=? AND is_active=1 AND currency='EUR'
+        AND (balance_as_of IS NULL OR balance_as_of<?)""",
+        (row['closing_balance_cents'], end, row['account_id'], end))
+
+
 def refresh_review_counts(conn, import_ids: set[int] | None = None) -> None:
     """Synchronize pending-row counters and promote fully reviewed, reconciled statements."""
     if import_ids:
@@ -289,6 +321,8 @@ def refresh_review_counts(conn, import_ids: set[int] | None = None) -> None:
                    WHERE id=?""",
                 (import_id,),
             )
+            if row['quality_status'] == 'review':
+                sync_statement_balance(conn, import_id)
         else:
             conn.execute('UPDATE imports SET review_rows=? WHERE id=?', (count, import_id))
 
