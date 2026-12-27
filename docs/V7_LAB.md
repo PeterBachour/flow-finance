@@ -156,3 +156,26 @@ simulation et comparaison 36 mois ; six largeurs (320/375/393/430/768/1280 px)
 sans débordement horizontal et vérification de l'absence de cache API PWA.
 Ce test ne remplace pas Safari physique ni le parcours local sur les données
 de Peter.
+
+## Répartition du salaire sur la copie
+
+Dans Projection V7, choisir le compte payeur et vérifier son rapprochement,
+son budget quotidien et son calendrier. Déplier « Répartir mon salaire ».
+Le salaire saisi doit déjà être crédité dans le solde. Il limite les
+virements proposés et ne s'ajoute jamais au disponible.
+
+Les destinations sont manuelles et servies dans l'ordre de saisie.
+Indiquer le solde cible et le solde du destinataire après les virements
+déjà prévus ou en transit. Ne pas ajouter à nouveau un montant déjà reçu.
+Le besoin est la différence positive entre ces deux soldes. Chaque complément
+est plafonné par le minimum du salaire reçu et du disponible V7 restant à
+répartir. Le disponible final est le plafond V7 diminué des seuls compléments.
+Aucune opération ou réservation n'est créée. Les noms ne permettent pas
+de vérifier automatiquement l'identité des comptes ni les virements en transit.
+
+Exemple fictif avec un plafond de 295 € et un salaire reçu de 3 200 €.
+Le premier compte vise 1 200 € et dispose de 1 100 € après virements prévus.
+Le second vise 300 € et part de zéro. Les compléments proposés sont de
+100 € et 195 €. Il manque 105 € au second compte.
+
+Test du calcul depuis la racine du dépôt avec `node tests/v7_allocation.cjs`.

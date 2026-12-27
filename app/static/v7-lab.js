@@ -22,6 +22,67 @@ function protect(form, output, fn) {
     try {await fn();} catch(err){output.textContent=err.message;} finally{button.disabled=false;}
   });
 }
+function allocateSalary(cap, salary, rows) {
+  if(!Number.isSafeInteger(cap)||cap<0||!Number.isSafeInteger(salary)||salary<=0||!rows.length)
+    throw Error("Vérifie le plafond, le salaire crédité et les destinations.");
+  const seen=new Set();
+  let left=Math.min(cap,salary);
+  const transfers=rows.map(({name,target,balance})=>{
+    const key=name.trim().toLowerCase().replace(/\s+/g," ");
+    if(!key||seen.has(key))throw Error("Chaque destination doit avoir un nom unique.");
+    seen.add(key);
+    const need=Math.max(0,target-balance);
+    const amount=Math.min(left,need);
+    left-=amount;
+    return {name,amount,missing:need-amount};
+  });
+  const total=Math.min(cap,salary)-left;
+  return {transfers,total,remaining:cap-total};
+}
+function initAllocation(project){
+  const form=$("allocation"), output=$("allocationResult"), list=$("destinations");
+  let generation=0;
+  function clear(){
+    generation++;
+    output.textContent="";
+    $("allocationConfirmed").checked=false;
+  }
+  function add(){
+    const row=$("destinationTemplate").content.firstElementChild.cloneNode(true);
+    row.querySelector("button").onclick=()=>{row.remove();clear();};
+    list.append(row);clear();
+  }
+  $("addDestination").onclick=add;
+  add();
+  document.addEventListener("input",e=>{
+    if(e.target!==$("allocationConfirmed")&&(form.contains(e.target)||$("review").contains(e.target)))clear();
+  });
+  document.addEventListener("submit",e=>{if(e.target!==form)clear();},true);
+  new MutationObserver(clear).observe($("result"),{childList:true});
+  window.addEventListener("pagehide",clear);
+  form.onsubmit=async e=>{
+    e.preventDefault();
+    const version=++generation;
+    output.textContent="";
+    try{
+      if(!$("allocationConfirmed").checked||!$("review").reportValidity())
+        throw Error("Complète la projection et vérifie les virements déjà prévus.");
+      const salary=cents($("salaryPaid").value);
+      const rows=Array.from(list.children,row=>{
+        const [name,target,balance]=row.querySelectorAll("input");
+        return {name:name.value.trim(),target:cents(target.value),balance:signedCents(balance.value)};
+      });
+      const r=await project();
+      if(version!==generation)return;
+      if(r.status!=="available")throw Error("Projection suspendue. Vérifie le calendrier et le solde.");
+      const plan=allocateSalary(r.v7.extra_purchase_cents,salary,rows);
+      output.textContent=["Plafond avant virements  "+euros(r.v7.extra_purchase_cents),
+        ...plan.transfers.map(t=>t.name+"  "+euros(t.amount)+(t.missing?" · manque "+euros(t.missing):"")),
+        "Total supplémentaire  "+euros(plan.total),"Disponible après simulation  "+euros(plan.remaining),
+        "Simulation uniquement. Aucun virement enregistré."].join("\n");
+    }catch(err){if(version===generation)output.textContent=err.message;}
+  };
+}
 let expenseKey, planKey;
 async function init(){
   const accounts=await request("/api/accounts"),categories=await request("/api/categories");
@@ -37,8 +98,10 @@ async function init(){
     await request("/api/v7/balance",{account_id:Number($("balanceAccount").value),balance_cents:value,bank_date:$("balanceDate").value,bank_confirmed:$("bankConfirmed").checked});
     $("reconciled").checked=false;$("calendar").checked=false;$("result").textContent="Recalcul requis.";$("balanceSaved").textContent="Solde actualisé. Rapprochement et calendrier à confirmer.";$("balanceForm").reset();
   });
+  const project=()=>request("/api/v7/projection",{account_id:Number($("account").value),daily_cents:cents($("daily").value),covered_until:$("covered").value,reconciled:$("reconciled").checked,calendar_verified:$("calendar").checked,manual_id:$("manualId").value?Number($("manualId").value):null,manual_first_due:$("manualDue").value||null,manual_ended:$("manualEnded").checked});
+  initAllocation(project);
   protect($("review"),$("result"),async()=>{
-    const r=await request("/api/v7/projection",{account_id:Number($("account").value),daily_cents:cents($("daily").value),covered_until:$("covered").value,reconciled:$("reconciled").checked,calendar_verified:$("calendar").checked,manual_id:$("manualId").value?Number($("manualId").value):null,manual_first_due:$("manualDue").value||null,manual_ended:$("manualEnded").checked});
+    const r=await project();
     if (r.status!=="available") {$("result").textContent="Projection suspendue : "+r.status;return;}
     const v=r.v7;
     $("result").textContent=["Disponible hors budget : "+euros(v.extra_purchase_cents),"Reste avant vie courante : "+euros(v.remaining_cents),"Clôture conditionnelle : "+euros(v.month_end_cents),"Point bas : "+euros(v.low_cents)+" le "+v.low_on,"Hypothèses : crédits conditionnels, rapprochement et calendrier déclarés."+(r.assumptions.manual_recurrence_session_only?" Mensualité manuelle revue pour ce calcul uniquement.":"")].join("\n");
