@@ -21,7 +21,7 @@ def make_copy(source: Path | None, parent: Path) -> Path:
     dest.chmod(0o600)
     return dest
 
-def create_app(path: Path, *, demo: bool = False):
+def create_app(path: Path, *, demo: bool = False, port: int = 8013):
     # This factory is for a dedicated process, not a production app import.
     if (path.name != "sandbox.sqlite" or not path.parent.name.startswith("flow-v7-lab-")
             or path.is_symlink() or path.parent.is_symlink() or not path.is_file()
@@ -70,7 +70,7 @@ def create_app(path: Path, *, demo: bool = False):
     @app.middleware("http")
     async def local_only(request: Request, call_next):
         host = request.headers.get("host", "")
-        if host not in ("127.0.0.1:8013", "localhost:8013"):
+        if host not in (f"127.0.0.1:{port}", f"localhost:{port}"):
             return JSONResponse({"detail": "Laboratoire local uniquement"}, status_code=403)
         if request.url.path.startswith("/api/update") or request.url.path in ("/sw.js",):
             return JSONResponse({"detail": "Désactivé dans le laboratoire"}, status_code=403)

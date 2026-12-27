@@ -18,7 +18,7 @@ function options(select, rows, value, label) {
 }
 function protect(form, output, fn) {
   form.addEventListener("submit",async e=>{
-    e.preventDefault();const button=form.querySelector("button");button.disabled=true;output.textContent="";
+    e.preventDefault();const button=e.submitter||form.querySelector('button:not([type="button"])');button.disabled=true;output.textContent="";
     try {await fn();} catch(err){output.textContent=err.message;} finally{button.disabled=false;}
   });
 }
